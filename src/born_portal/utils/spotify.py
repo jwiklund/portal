@@ -165,8 +165,8 @@ async def require_user_token(session) -> str:
     token = await user_access_token(session)
     if not token:
         raise SpotifyError(
-            "Spotify is not connected. Open the Playlists page and click "
-            "“Connect Spotify”, then try again."
+            "Spotify is not connected. Connect your Spotify account on this "
+            "page, then try again."
         )
     return token
 
