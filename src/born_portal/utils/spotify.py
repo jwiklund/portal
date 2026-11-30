@@ -209,6 +209,18 @@ def store_user_tokens(session, tokens: dict) -> None:
     session[_EXPIRES_AT_KEY] = time.time() + int(tokens.get("expires_in", 3600))
 
 
+def clear_user_tokens(session) -> None:
+    """Forget the user's Spotify credentials.
+
+    Used when Spotify rejects a refresh token (expired or revoked): keeping it
+    only makes every later request fail the same way, whereas dropping it lets
+    the UI ask the user to reconnect.
+    """
+    for key in (_ACCESS_TOKEN_KEY, _REFRESH_TOKEN_KEY, _EXPIRES_AT_KEY):
+        if key in session:
+            del session[key]
+
+
 async def user_access_token(session) -> str | None:
     """Return a usable access token for the logged-in user, or None."""
     token = session.get(_ACCESS_TOKEN_KEY)
@@ -220,7 +232,14 @@ async def user_access_token(session) -> str | None:
     if not refresh:
         return None
 
-    tokens = await refresh_access_token(refresh)
+    try:
+        tokens = await refresh_access_token(refresh)
+    except SpotifyError:
+        # Spotify rejected the refresh token (e.g. invalid_grant after it
+        # expired or was revoked). Drop the dead credentials so the next page
+        # load offers to reconnect, instead of failing on every search.
+        clear_user_tokens(session)
+        return None
     store_user_tokens(session, tokens)
     return tokens.get("access_token")
 

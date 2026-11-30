@@ -196,7 +196,16 @@
       statusEl.textContent = "Searching…";
       try {
         const resp = await fetch(`/past/api/spotify/search?q=${encodeURIComponent(q)}`);
-        const data = await resp.json();
+        // Parse defensively: a proxy error page (HTML) would otherwise make
+        // Safari's resp.json() throw a cryptic "did not match the expected
+        // pattern" SyntaxError instead of showing a useful message.
+        let data;
+        try {
+          data = JSON.parse(await resp.text());
+        } catch (e) {
+          data = null;
+        }
+        if (!data) { statusEl.textContent = "Search failed — please try again."; return; }
         if (data.error) { statusEl.textContent = data.error; return; }
         showResults(data.artists || []);
         statusEl.textContent = (data.artists || []).length ? "" : "No results — use “Add manually”.";

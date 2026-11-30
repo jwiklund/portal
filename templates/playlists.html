@@ -241,13 +241,25 @@
         timer = setTimeout(() => run(q), 300);
       });
 
+      // Parse defensively: a proxy error page (HTML) would otherwise make
+      // Safari's resp.json() throw a cryptic "did not match the expected
+      // pattern" SyntaxError instead of showing a useful message.
+      async function readJson(resp) {
+        try {
+          return JSON.parse(await resp.text());
+        } catch (err) {
+          return null;
+        }
+      }
+
       async function run(q) {
         status.textContent = "Searching…";
         try {
           const resp = await fetch(
             `/playlists/api/spotify/search?q=${encodeURIComponent(q)}`
           );
-          const data = await resp.json();
+          const data = await readJson(resp);
+          if (!data) { status.textContent = "Search failed — please try again."; return; }
           if (data.error) { status.textContent = data.error; return; }
           const items = data.results || [];
           show(items);

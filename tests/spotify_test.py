@@ -83,3 +83,46 @@ def test_require_user_token_returns_valid_token():
         "spotify_expires_at": time.time() + 3600,
     }
     assert asyncio.run(spotify.require_user_token(session)) == "fresh"
+
+
+def test_rejected_refresh_clears_credentials(monkeypatch):
+    async def reject(refresh_token):
+        raise SpotifyError("invalid_grant")
+
+    monkeypatch.setattr(spotify, "refresh_access_token", reject)
+
+    session = {
+        "spotify_access_token": "stale",
+        "spotify_refresh_token": "revoked",
+        "spotify_expires_at": time.time() - 10,
+    }
+    assert asyncio.run(spotify.user_access_token(session)) is None
+    assert not spotify.is_connected(session)
+    assert "spotify_access_token" not in session
+    assert "spotify_expires_at" not in session
+
+
+def test_expired_token_refreshes(monkeypatch):
+    async def refresh(refresh_token):
+        return {"access_token": "fresh", "expires_in": 3600}
+
+    monkeypatch.setattr(spotify, "refresh_access_token", refresh)
+
+    session = {
+        "spotify_access_token": "stale",
+        "spotify_refresh_token": "ok",
+        "spotify_expires_at": time.time() - 10,
+    }
+    assert asyncio.run(spotify.user_access_token(session)) == "fresh"
+    assert session["spotify_access_token"] == "fresh"
+
+
+def test_clear_user_tokens_removes_all():
+    session = {
+        "spotify_access_token": "a",
+        "spotify_refresh_token": "r",
+        "spotify_expires_at": 123.0,
+        "other": "keep",
+    }
+    spotify.clear_user_tokens(session)
+    assert session == {"other": "keep"}

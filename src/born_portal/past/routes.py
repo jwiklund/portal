@@ -115,10 +115,13 @@ def register_routes(app, engine, header):
             access_token = await spotify.require_user_token(request.session)
             artists = await past.search_artists(access_token, query)
         except spotify.SpotifyError as e:
-            return json_response({"error": str(e)}, status=502)
+            # A normal JSON body, not a 5xx: reverse proxies (e.g. Cloudflare)
+            # replace upstream 5xx responses with their own HTML error page,
+            # which the browser then fails to parse as JSON.
+            return json_response({"error": str(e)})
         except Exception as e:  # noqa: BLE001
             await record_error(request, e, context={"query": query})
-            return json_response({"error": str(e)}, status=502)
+            return json_response({"error": str(e)})
 
         return json_response({"artists": artists})
 
