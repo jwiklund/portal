@@ -242,10 +242,6 @@ def register_routes(app, engine, header, session_store):
             )
         return row, session
 
-    def _persist_session(row, session) -> None:
-        if session.modified:
-            session_store.save_by_id(row.session_id, session)
-
     async def _access_token(session):
         try:
             return await spotify.user_access_token(session)
@@ -302,7 +298,7 @@ def register_routes(app, engine, header, session_store):
     @allow_anonymous()
     async def tool_api_index(request: Request):
         try:
-            row, _session = _authorize(request)
+            row, _ = _authorize(request)
         except ToolAuthError as e:
             return _json_error(str(e), status=401)
 
@@ -332,7 +328,7 @@ def register_routes(app, engine, header, session_store):
     @allow_anonymous()
     async def tool_api_song(request: Request):
         try:
-            row, session = _authorize(request)
+            _, session = _authorize(request)
         except ToolAuthError as e:
             return _json_error(str(e), status=401)
 
@@ -347,41 +343,38 @@ def register_routes(app, engine, header, session_store):
         limit = _parse_positive_int(data.get("limit")) or 8
 
         try:
-            try:
-                access_token = await _access_token(session)
-            except spotify.SpotifyError as e:
-                return _json_error(str(e), status=503)
-            if not access_token:
-                return _json_error(
-                    "Spotify is not connected for this tool token. "
-                    "Connect Spotify on /tools and create a new token.",
-                    status=503,
-                )
+            access_token = await _access_token(session)
+        except spotify.SpotifyError as e:
+            return _json_error(str(e), status=503)
+        if not access_token:
+            return _json_error(
+                "Spotify is not connected for this tool token. "
+                "Connect Spotify on /tools and create a new token.",
+                status=503,
+            )
 
-            result: dict = {"query": query, "type": kind}
-            try:
-                if kind in {"artist", "both"}:
-                    result["artists"] = await spotify.search_artists(
-                        access_token, query, limit
-                    )
-                if kind in {"track", "song", "both"}:
-                    result["tracks"] = await spotify.search_tracks(
-                        access_token, query, limit
-                    )
-            except spotify.SpotifyError as e:
-                return _json_error(str(e), status=502)
-            except Exception as e:  # noqa: BLE001
-                await record_error(request, e, context={"tool": "song", "query": query})
-                return _json_error("Spotify search failed.", status=502)
-            return json_response(result)
-        finally:
-            _persist_session(row, session)
+        result: dict = {"query": query, "type": kind}
+        try:
+            if kind in {"artist", "both"}:
+                result["artists"] = await spotify.search_artists(
+                    access_token, query, limit
+                )
+            if kind in {"track", "song", "both"}:
+                result["tracks"] = await spotify.search_tracks(
+                    access_token, query, limit
+                )
+        except spotify.SpotifyError as e:
+            return _json_error(str(e), status=502)
+        except Exception as e:  # noqa: BLE001
+            await record_error(request, e, context={"tool": "song", "query": query})
+            return _json_error("Spotify search failed.", status=502)
+        return json_response(result)
 
     @app.router.get("/tools/api/playlist")
     @allow_anonymous()
     async def tool_api_playlist(request: Request):
         try:
-            row, session = _authorize(request)
+            _, session = _authorize(request)
         except ToolAuthError as e:
             return _json_error(str(e), status=401)
 
@@ -399,35 +392,30 @@ def register_routes(app, engine, header, session_store):
         public = _parse_bool(data.get("public"))
 
         try:
-            try:
-                access_token = await _access_token(session)
-            except spotify.SpotifyError as e:
-                return _json_error(str(e), status=503)
-            if not access_token:
-                return _json_error(
-                    "Spotify is not connected for this tool token. "
-                    "Connect Spotify on /tools and create a new token.",
-                    status=503,
-                )
+            access_token = await _access_token(session)
+        except spotify.SpotifyError as e:
+            return _json_error(str(e), status=503)
+        if not access_token:
+            return _json_error(
+                "Spotify is not connected for this tool token. "
+                "Connect Spotify on /tools and create a new token.",
+                status=503,
+            )
 
-            try:
-                created = await playlist.build_playlist(
-                    access_token,
-                    artist_names,
-                    name,
-                    per_artist=per_artist,
-                    public=public,
-                )
-            except spotify.SpotifyError as e:
-                return _json_error(str(e), status=502)
-            except Exception as e:  # noqa: BLE001
-                await record_error(
-                    request, e, context={"tool": "playlist", "name": name}
-                )
-                return _json_error("Could not create the playlist.", status=502)
-            return json_response({"playlist": created})
-        finally:
-            _persist_session(row, session)
+        try:
+            created = await playlist.build_playlist(
+                access_token,
+                artist_names,
+                name,
+                per_artist=per_artist,
+                public=public,
+            )
+        except spotify.SpotifyError as e:
+            return _json_error(str(e), status=502)
+        except Exception as e:  # noqa: BLE001
+            await record_error(request, e, context={"tool": "playlist", "name": name})
+            return _json_error("Could not create the playlist.", status=502)
+        return json_response({"playlist": created})
 
 
 def _flash(session, *, api_url=None, error=None) -> None:
