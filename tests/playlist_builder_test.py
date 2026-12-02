@@ -170,3 +170,23 @@ def test_build_playlist_explicit_limit_overrides_dynamic(monkeypatch):
         build_playlist("token", ["A", "B", "C", "D", "E"], "Party 2025", per_artist=2)
     )
     assert limits == [2, 2, 2, 2, 2]
+
+
+def test_build_playlist_looks_up_artists_concurrently(monkeypatch):
+    import asyncio
+
+    state = {"active": 0, "peak": 0}
+
+    async def top_tracks_for_artist(access_token, name, limit):
+        state["active"] += 1
+        state["peak"] = max(state["peak"], state["active"])
+        await asyncio.sleep(0.01)
+        state["active"] -= 1
+        return []
+
+    monkeypatch.setattr(spotify, "top_tracks_for_artist", top_tracks_for_artist)
+    monkeypatch.setattr(spotify, "create_playlist", _fake_create_playlist([]))
+
+    asyncio.run(build_playlist("token", ["A", "B", "C"], "Party 2025"))
+
+    assert state["peak"] > 1

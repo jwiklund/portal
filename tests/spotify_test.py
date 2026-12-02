@@ -126,3 +126,27 @@ def test_clear_user_tokens_removes_all():
     }
     spotify.clear_user_tokens(session)
     assert session == {"other": "keep"}
+
+
+def test_create_playlist_returns_a_web_url(monkeypatch):
+    async def fake_create(path, access_token, body):
+        return {
+            "id": "pl1",
+            "name": body["name"],
+            "external_urls": {"spotify": "https://open.spotify.com/playlist/pl1"},
+        }
+
+    monkeypatch.setattr(spotify, "_api_post", fake_create)
+
+    created = asyncio.run(spotify.create_playlist("token", "Party", []))
+    assert created["url"] == "https://open.spotify.com/playlist/pl1"
+
+
+def test_create_playlist_builds_a_web_url_when_spotify_omits_it(monkeypatch):
+    async def fake_create(path, access_token, body):
+        return {"id": "pl2", "name": body["name"]}
+
+    monkeypatch.setattr(spotify, "_api_post", fake_create)
+
+    created = asyncio.run(spotify.create_playlist("token", "Party", []))
+    assert created["url"] == "https://open.spotify.com/playlist/pl2"

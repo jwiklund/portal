@@ -6,6 +6,8 @@ added to a new playlist named after the event and year.
 
 from __future__ import annotations
 
+import asyncio
+
 from born_portal.core import current_year
 from born_portal.utils import spotify
 
@@ -15,6 +17,10 @@ from born_portal.utils import spotify
 TARGET_TRACKS = 20
 MIN_TRACKS_PER_ARTIST = 3
 MAX_TRACKS_PER_ARTIST = 10
+
+# Look artists up concurrently, but cap how many Spotify requests are in flight
+# at once to stay well clear of the API's rate limits.
+MAX_CONCURRENT_ARTIST_LOOKUPS = 5
 
 
 def tracks_per_artist(artist_count: int) -> int:
@@ -54,12 +60,22 @@ async def build_playlist(
     if per_artist is None:
         per_artist = tracks_per_artist(len(artist_names))
 
+    limiter = asyncio.Semaphore(MAX_CONCURRENT_ARTIST_LOOKUPS)
+
+    async def _tracks_for(artist_name: str) -> list[dict]:
+        async with limiter:
+            return await spotify.top_tracks_for_artist(
+                access_token, artist_name, per_artist
+            )
+
+    # Gather in input order so the playlist keeps a deterministic track order.
+    results = await asyncio.gather(
+        *(_tracks_for(artist_name) for artist_name in artist_names)
+    )
+
     uris: list[str] = []
     seen: set[str] = set()
-    for artist_name in artist_names:
-        tracks = await spotify.top_tracks_for_artist(
-            access_token, artist_name, per_artist
-        )
+    for tracks in results:
         for track in tracks:
             uri = track.get("spotify_uri")
             if uri and uri not in seen:

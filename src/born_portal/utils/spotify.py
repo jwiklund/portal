@@ -262,10 +262,14 @@ async def create_playlist(
             access_token,
             {"uris": track_uris},
         )
+    playlist_id = playlist["id"]
+    web_url = (playlist.get("external_urls") or {}).get("spotify") or (
+        f"https://open.spotify.com/playlist/{playlist_id}"
+    )
     return {
-        "id": playlist["id"],
+        "id": playlist_id,
         "name": playlist.get("name", name),
-        "url": (playlist.get("external_urls") or {}).get("spotify", ""),
+        "url": web_url,
         "track_count": len(track_uris),
     }
 
