@@ -26,7 +26,6 @@ from born_portal.core import (
     BASE_URL,
     VIEWER_ROLE,
     current_year,
-    form_value,
     render,
 )
 from born_portal.errors import record_error
@@ -51,34 +50,33 @@ def _tool_specs() -> list[dict]:
                 "List the available tools. Useful as a discovery request before "
                 "calling anything else."
             ),
-            "body": None,
+            "params": None,
             "example": f'curl "{base}/tools/api?token=YOUR_TOKEN"',
         },
         {
             "name": "song",
-            "method": "POST",
+            "method": "GET",
             "path": "/tools/api/song",
             "description": (
                 "Search Spotify for songs and/or artists. ``type`` is "
                 "``artist``, ``track`` or ``both`` (the default)."
             ),
-            "body": {"q": "radiohead", "type": "both", "limit": 8},
+            "params": {"q": "radiohead", "type": "both", "limit": 8},
             "example": (
-                f'curl -X POST "{base}/tools/api/song?token=YOUR_TOKEN" \\\n'
-                '  -H "Content-Type: application/json" \\\n'
-                '  -d \'{"q": "radiohead", "type": "both"}\''
+                f'curl "{base}/tools/api/song'
+                '?token=YOUR_TOKEN&q=radiohead&type=both"'
             ),
         },
         {
             "name": "playlist",
-            "method": "POST",
+            "method": "GET",
             "path": "/tools/api/playlist",
             "description": (
                 "Create a Spotify playlist from artist names, using their top "
                 "tracks. ``name`` defaults to ``event_name`` plus the current "
                 "year. ``per_artist`` optionally overrides the track count."
             ),
-            "body": {
+            "params": {
                 "event_name": "Alive Festival",
                 "year": 2026,
                 "artists": ["Artist One", "Artist Two"],
@@ -86,10 +84,11 @@ def _tool_specs() -> list[dict]:
                 "public": False,
             },
             "example": (
-                f'curl -X POST "{base}/tools/api/playlist?token=YOUR_TOKEN" \\\n'
-                '  -H "Content-Type: application/json" \\\n'
-                '  -d \'{"event_name": "Alive Festival", "year": 2026, '
-                '"artists": ["Artist One", "Artist Two"]}\''
+                f'curl -G "{base}/tools/api/playlist" \\\n'
+                '  --data-urlencode "token=YOUR_TOKEN" \\\n'
+                '  --data-urlencode "event_name=Alive Festival" \\\n'
+                '  --data-urlencode "artists=Artist One" \\\n'
+                '  --data-urlencode "artists=Artist Two"'
             ),
         },
     ]
@@ -142,33 +141,19 @@ def _is_same_origin(request: Request) -> bool:
     return supplied is not None and supplied == expected
 
 
-async def _read_payload(request: Request) -> dict:
-    """Read a JSON object body, falling back to a form-encoded body."""
-    content_type = (
-        (request.get_first_header(b"content-type") or b"")
-        .decode("utf-8", "replace")
-        .lower()
-    )
+def _query_params(request: Request) -> dict:
+    """Read query parameters, keeping repeated keys as a list.
 
-    if "application/json" in content_type:
-        try:
-            data = await request.json()
-        except Exception:  # noqa: BLE001 - malformed JSON is a client error
-            return {}
-        return data if isinstance(data, dict) else {}
-
-    try:
-        form = await request.form()
-    except Exception:  # noqa: BLE001
-        form = None
-    if form:
-        return {key: form_value(form, key) for key in form}
-
-    try:
-        data = await request.json()
-    except Exception:  # noqa: BLE001
-        return {}
-    return data if isinstance(data, dict) else {}
+    A key that appears once is returned as a plain string; a key that appears
+    more than once (e.g. ``artists``) is returned as a list of strings.
+    """
+    params: dict = {}
+    for key, values in request.query.items():
+        items = [value for value in values if value is not None]
+        if not items:
+            continue
+        params[key] = items[0] if len(items) == 1 else items
+    return params
 
 
 def _parse_year(value) -> int | None:
@@ -336,14 +321,14 @@ def register_routes(app, engine, header, session_store):
                         "method": tool["method"],
                         "path": tool["path"],
                         "description": tool["description"],
-                        "body": tool["body"],
+                        "params": tool["params"],
                     }
                     for tool in _tool_specs()
                 ],
             }
         )
 
-    @app.router.post("/tools/api/song")
+    @app.router.get("/tools/api/song")
     @allow_anonymous()
     async def tool_api_song(request: Request):
         try:
@@ -351,7 +336,7 @@ def register_routes(app, engine, header, session_store):
         except ToolAuthError as e:
             return _json_error(str(e), status=401)
 
-        data = await _read_payload(request)
+        data = _query_params(request)
         query = str(data.get("q") or data.get("query") or "").strip()
         kind = str(data.get("type") or "both").strip().lower()
         if kind not in {"artist", "track", "song", "both"}:
@@ -392,7 +377,7 @@ def register_routes(app, engine, header, session_store):
         finally:
             _persist_session(row, session)
 
-    @app.router.post("/tools/api/playlist")
+    @app.router.get("/tools/api/playlist")
     @allow_anonymous()
     async def tool_api_playlist(request: Request):
         try:
@@ -400,7 +385,7 @@ def register_routes(app, engine, header, session_store):
         except ToolAuthError as e:
             return _json_error(str(e), status=401)
 
-        data = await _read_payload(request)
+        data = _query_params(request)
         artist_names = _artist_names(data.get("artists"))
         if not artist_names:
             return _json_error("artists is required (a list of artist names)")

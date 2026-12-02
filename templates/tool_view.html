@@ -57,11 +57,11 @@
         <dd>Token via query parameter or bearer header</dd>
       </dl>
 
-      <h4>Request body</h4>
-      {% if tool.body %}
-        <pre>{{ tool.body | tojson(indent=2) }}</pre>
+      <h4>Query parameters</h4>
+      {% if tool.params %}
+        <pre>{{ tool.params | tojson(indent=2) }}</pre>
       {% else %}
-        <p>No request body.</p>
+        <p>No query parameters.</p>
       {% endif %}
 
       {% if is_admin %}
