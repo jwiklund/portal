@@ -144,6 +144,70 @@ def test_cookie_security_attributes(tmp_path):
     assert cookie.max_age == 3600
 
 
+def test_load_by_id_reads_a_session_without_a_cookie(tmp_path):
+    store, engine = _make_store(tmp_path)
+    _save(store, Session({"user": "me@example.com", "spotify_refresh_token": "r"}))
+    session_id = _rows(engine)[0].id
+
+    loaded = store.load_by_id(session_id)
+    assert loaded is not None
+    assert loaded.get("user") == "me@example.com"
+
+
+def test_save_by_id_updates_an_existing_row(tmp_path):
+    store, engine = _make_store(tmp_path)
+    _save(store, Session({"user": "me@example.com"}))
+    session_id = _rows(engine)[0].id
+
+    session = store.load_by_id(session_id)
+    assert session is not None
+    session["spotify_access_token"] = "fresh"
+    store.save_by_id(session_id, session)
+
+    loaded = store.load_by_id(session_id)
+    assert loaded is not None
+    assert loaded.get("spotify_access_token") == "fresh"
+
+
+def test_save_by_id_does_not_extend_the_session_expiry(tmp_path):
+    store, engine = _make_store(tmp_path, max_age=3600)
+    _save(store, Session({"user": "me@example.com"}))
+    session_id = _rows(engine)[0].id
+    expires_before = _rows(engine)[0].expires_at
+
+    session = store.load_by_id(session_id)
+    assert session is not None
+    session["spotify_access_token"] = "fresh"
+    store.save_by_id(session_id, session)
+
+    assert _rows(engine)[0].expires_at == expires_before
+
+
+def test_save_by_id_does_not_resurrect_a_missing_session(tmp_path):
+    store, engine = _make_store(tmp_path)
+
+    store.save_by_id("missing-id", Session({"user": "me@example.com"}))
+
+    assert _rows(engine) == []
+
+
+def test_load_by_id_ignores_missing_or_expired_rows(tmp_path):
+    store, engine = _make_store(tmp_path)
+    assert store.load_by_id("does-not-exist") is None
+
+    _save(store, Session({"user": "me@example.com"}))
+    session_id = _rows(engine)[0].id
+    with DbSession(engine) as db:
+        record = db.get(SessionRecord, session_id)
+        assert record is not None
+        record.expires_at = time.time() - 1
+        db.add(record)
+        db.commit()
+
+    assert store.load_by_id(session_id) is None
+    assert _rows(engine) == []
+
+
 def test_new_cookie_minted_per_modified_request(tmp_path):
     store, engine = _make_store(tmp_path)
     first = _save(store, Session({"oauth_state": "abc"})).cookies[_COOKIE].value

@@ -22,8 +22,7 @@ from urllib.parse import urljoin
 
 import httpcore2
 import httpx2
-from httpcore2._backends.anyio import AnyIOBackend
-from httpcore2._backends.base import SOCKET_OPTION, AsyncNetworkStream
+from httpcore2 import SOCKET_OPTION, AnyIOBackend, AsyncNetworkStream
 
 from born_portal.utils.url_guard import (
     UnsafeURLError,

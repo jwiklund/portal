@@ -47,11 +47,12 @@ def resolve_backup(value: str | None, directory: str | Path = ".") -> str:
 
 
 # Tables excluded from backups. These hold machine-local, ephemeral data:
-# sessions (short-lived OAuth tokens), push subscriptions (per-browser
-# endpoints and keys) and the error log (transient diagnostics). They are
-# neither dumped nor dropped, so a restore leaves the current state untouched
-# and no secrets or stale endpoints end up in a backup file.
-_EXCLUDED_TABLES = ("sessions", "push_subscriptions", "error_log")
+# sessions (short-lived OAuth tokens), tool tokens (access tokens bound to a
+# session), push subscriptions (per-browser endpoints and keys) and the error
+# log (transient diagnostics). They are neither dumped nor dropped, so a restore
+# leaves the current state untouched and no secrets or stale endpoints end up in
+# a backup file.
+_EXCLUDED_TABLES = ("sessions", "tool_tokens", "push_subscriptions", "error_log")
 
 _TABLE_STATEMENT = re.compile(
     r"^(?:CREATE\s+TABLE|INSERT\s+INTO)"
@@ -84,9 +85,9 @@ def _is_excluded(statement: str) -> bool:
 def backup_db(db_path: str, output: str) -> None:
     """Dump the SQLite database to a .sql file.
 
-    Session, push subscription and error log data is omitted, so login state,
-    OAuth tokens, browser push endpoints and stale diagnostics never end up in
-    a backup file.
+    Session, tool token, push subscription and error log data is omitted, so
+    login state, OAuth tokens, access tokens, browser push endpoints and stale
+    diagnostics never end up in a backup file.
     """
     conn = sqlite3.connect(db_path)
     try:
@@ -104,12 +105,12 @@ def restore_db(input: str, db_path: str) -> None:
     """Restore the SQLite database from a .sql file.
 
     The restore is destructive for everything except the excluded tables
-    (sessions, push subscriptions and the error log): existing tables and views
-    are dropped before the dump is applied, but those tables are left in place
-    so active logins, push subscriptions and the current error log survive a
-    restore. Dropping the other tables also makes restoring over a populated
-    database (or re-running a restore) succeed instead of failing with
-    ``table ... already exists``.
+    (sessions, tool tokens, push subscriptions and the error log): existing
+    tables and views are dropped before the dump is applied, but those tables are
+    left in place so active logins, tool tokens, push subscriptions and the
+    current error log survive a restore. Dropping the other tables also makes
+    restoring over a populated database (or re-running a restore) succeed instead
+    of failing with ``table ... already exists``.
 
     Statements for the excluded tables are skipped as well, so older backups
     that still contain them cannot overwrite the live data.

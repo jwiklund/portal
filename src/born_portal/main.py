@@ -19,6 +19,7 @@ from born_portal import (
     pwa,
     routes,
     show,
+    tool,
     upcoming,
 )
 from born_portal.auth import configure as configure_auth
@@ -76,7 +77,7 @@ async def security_headers_middleware(request: Request, handler):
 
 
 async def header_provider_middleware(request: Request, handler):
-    request.header_provider = header
+    request.header_provider = header  # type: ignore[attr-defined]
     return await handler(request)
 
 
@@ -124,14 +125,13 @@ def configure_sqlite(dbapi_connection, connection_record):
 # table, so a stolen cookie discloses no secrets.
 _SESSION_MAX_AGE = 7 * 24 * 3600
 
-app.use_sessions(
-    SqliteSessionStore(
-        engine,
-        SECRET_KEY,
-        session_max_age=_SESSION_MAX_AGE,
-        secure=ENV != "development",
-    )
+session_store = SqliteSessionStore(
+    engine,
+    SECRET_KEY,
+    session_max_age=_SESSION_MAX_AGE,
+    secure=ENV != "development",
 )
+app.use_sessions(session_store)
 app.middlewares.append(security_headers_middleware)
 app.middlewares.append(header_provider_middleware)
 configure_auth(app)
@@ -140,6 +140,7 @@ auth.register_routes(app)
 errors.register_routes(app, engine, header)
 push.register_routes(app, engine)
 notifications.register_routes(app, engine, header)
+tool.register_routes(app, engine, header, session_store)
 routes.register_routes(app)
 upcoming.register_routes(app, engine, header)
 past.register_routes(app, engine, header)

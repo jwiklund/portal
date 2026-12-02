@@ -14,14 +14,17 @@ from born_portal.utils.backup import (
     restore_db,
 )
 
-_EPHEMERAL_TABLES = ("sessions", "push_subscriptions", "error_log")
+_EPHEMERAL_TABLES = ("sessions", "tool_tokens", "push_subscriptions", "error_log")
 
 
-def _seed(path, *, sessions, upcoming, push=(), errors=()):
+def _seed(path, *, sessions, upcoming, push=(), errors=(), tokens=()):
     conn = sqlite3.connect(path)
     conn.executescript(
         "CREATE TABLE sessions (id TEXT PRIMARY KEY, data TEXT, expires_at FLOAT);"
         "CREATE TABLE upcoming (id INTEGER PRIMARY KEY, url TEXT, name TEXT);"
+        "CREATE TABLE tool_tokens ("
+        " id INTEGER PRIMARY KEY, token_hash TEXT UNIQUE, user TEXT,"
+        " session_id TEXT, expires_at FLOAT);"
         "CREATE TABLE push_subscriptions ("
         " id INTEGER PRIMARY KEY, endpoint TEXT UNIQUE, auth TEXT);"
         'CREATE INDEX "ix_push_subscriptions_endpoint"'
@@ -32,6 +35,7 @@ def _seed(path, *, sessions, upcoming, push=(), errors=()):
     )
     conn.executemany("INSERT INTO sessions VALUES (?, ?, 0.0)", sessions)
     conn.executemany("INSERT INTO upcoming VALUES (?, ?, ?)", upcoming)
+    conn.executemany("INSERT INTO tool_tokens VALUES (?, ?, ?, ?, 0.0)", tokens)
     conn.executemany("INSERT INTO push_subscriptions VALUES (?, ?, ?)", push)
     conn.executemany("INSERT INTO error_log VALUES (?, ?, ?)", errors)
     conn.commit()
@@ -91,6 +95,7 @@ def test_backup_omits_ephemeral_tables(tmp_path):
         db,
         sessions=[("sid1", '{"user": "a@b", "spotify_refresh_token": "SECRET"}')],
         upcoming=[(1, "http://x", "Party")],
+        tokens=[(1, "TOKENHASH", "a@b", "sid1")],
         push=[(1, "https://push.example/abc", "PUSHKEY")],
         errors=[(1, "2026-11-09", "BOOM")],
     )
@@ -102,9 +107,10 @@ def test_backup_omits_ephemeral_tables(tmp_path):
     for table in _EPHEMERAL_TABLES:
         assert f'CREATE TABLE "{table}"' not in dump
         assert f"CREATE TABLE {table}" not in dump
-    # No session payload, push endpoint or error record leaks into the dump.
+    # No session payload, token, push endpoint or error record leaks into the dump.
     assert "a@b" not in dump
     assert "SECRET" not in dump
+    assert "TOKENHASH" not in dump
     assert "push.example" not in dump
     assert "BOOM" not in dump
 
@@ -116,13 +122,15 @@ def test_restore_preserves_ephemeral_tables_and_replaces_data(tmp_path):
         db,
         sessions=[("sid1", '{"user": "a@b"}')],
         upcoming=[(1, "http://x", "Old")],
+        tokens=[(1, "HASH1", "a@b", "sid1")],
     )
     backup_db(str(db), str(out))
 
-    # Mutate the live database after the backup: newer sessions, a new push
-    # subscription, a new error and changed data.
+    # Mutate the live database after the backup: newer sessions, a new tool
+    # token, a new push subscription, a new error and changed data.
     conn = sqlite3.connect(db)
     conn.execute("INSERT INTO sessions VALUES ('sid2', '{}', 0.0)")
+    conn.execute("INSERT INTO tool_tokens VALUES (2, 'HASH2', 'a@b', 'sid2', 0.0)")
     conn.execute("INSERT INTO push_subscriptions VALUES (1, 'https://p/1', 'KEY')")
     conn.execute("INSERT INTO error_log VALUES (1, '2026-11-09', 'BOOM')")
     conn.execute("UPDATE upcoming SET name = 'New' WHERE id = 1")
@@ -134,6 +142,7 @@ def test_restore_preserves_ephemeral_tables_and_replaces_data(tmp_path):
     # Ephemeral tables are preserved; everything else is restored from the dump.
     session_ids = {row[0] for row in _rows(db, "sessions")}
     assert session_ids == {"sid1", "sid2"}
+    assert {row[1] for row in _rows(db, "tool_tokens")} == {"HASH1", "HASH2"}
     assert _rows(db, "push_subscriptions") == [(1, "https://p/1", "KEY")]
     assert _rows(db, "error_log") == [(1, "2026-11-09", "BOOM")]
     assert _rows(db, "upcoming") == [(1, "http://x", "Old")]
@@ -146,6 +155,8 @@ def test_restore_ignores_ephemeral_tables_in_old_backup(tmp_path):
     out.write_text(
         'CREATE TABLE "upcoming" (id INTEGER PRIMARY KEY, url TEXT, name TEXT);\n'
         "INSERT INTO \"upcoming\" VALUES(1,'http://x','Party');\n"
+        'CREATE TABLE "tool_tokens" (id INTEGER PRIMARY KEY, token_hash TEXT);\n'
+        "INSERT INTO \"tool_tokens\" VALUES(1,'OLDHASH');\n"
         'CREATE TABLE "push_subscriptions" (id INTEGER PRIMARY KEY, endpoint TEXT);\n'
         "INSERT INTO \"push_subscriptions\" VALUES(1,'https://old/push');\n"
         'CREATE TABLE "error_log" (id INTEGER PRIMARY KEY, message TEXT);\n'
@@ -156,6 +167,7 @@ def test_restore_ignores_ephemeral_tables_in_old_backup(tmp_path):
 
     assert _rows(db, "upcoming") == [(1, "http://x", "Party")]
     # The old dump must not overwrite or fail on the live ephemeral tables.
+    assert _rows(db, "tool_tokens") == []
     assert _rows(db, "push_subscriptions") == []
     assert _rows(db, "error_log") == []
 

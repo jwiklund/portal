@@ -1,0 +1,142 @@
+{% extends "base.html" %}
+{% block title %}Tools{% endblock %}
+
+{% block extra_styles %}
+  .tool-card .card-body { white-space: normal; }
+  .tool-card pre { margin-top: 0.75rem; }
+  .token-box { margin-top: 0.75rem; }
+  .token-box a { color: var(--text-link); word-break: break-all; font-size: 0.9rem; }
+  .token-box a:hover { color: var(--text); }
+  .token-actions { display: flex; gap: 0.75rem; flex-wrap: wrap; margin-top: 0.75rem; }
+  .token-status { margin-bottom: 1rem; }
+{% endblock %}
+
+{% block content %}
+  <div class="page-head">
+    <h2>Tools</h2>
+    <a class="btn btn-secondary btn-sm" href="/tools/view">API reference</a>
+  </div>
+
+  <p class="hint">
+    {% if is_admin %}
+      Tool access lets unauthenticated agents and scripts call a small JSON API
+      with a token. Calls run with your account's server-side session, so they
+      can use your connected Spotify account.
+    {% else %}
+      A simple overview of the JSON tools available to agents and scripts. Ask
+      an admin to enable token access when you need to call them.
+    {% endif %}
+  </p>
+
+  {% if is_admin %}
+    {% if new_api_url %}
+      <div class="msg msg-success">
+        <strong>Access enabled.</strong>
+        Use this API link — it includes the token, cannot be shown again, and
+        expires in 1 hour.
+        <div class="token-box">
+          <p>
+            <a id="new-api-url" href="{{ new_api_url }}">{{ new_api_url }}</a>
+          </p>
+        </div>
+        <div class="token-actions">
+          <button type="button" class="btn btn-secondary btn-sm" id="copy-api-url">Copy API link</button>
+        </div>
+      </div>
+    {% endif %}
+
+    {% if error %}
+      <div class="msg msg-error">{{ error }}</div>
+    {% endif %}
+
+    {% if not spotify_connected %}
+      <div class="msg msg-warn">
+        Spotify is not connected. Song search and playlist creation will fail
+        until you <a href="/spotify/login?next=/tools">connect your Spotify
+        account</a>.
+      </div>
+    {% endif %}
+
+    <section>
+      <h3>Access token</h3>
+      {% if tokens %}
+        <p class="token-status">
+          Unauthenticated access is <span class="badge badge-ready">enabled</span>.
+        </p>
+        <dl class="meta">
+          <dt>Created</dt>
+          <dd>{{ tokens[0].created_at }}</dd>
+          <dt>Expires</dt>
+          <dd>{{ tokens[0].expires_at_iso }}</dd>
+        </dl>
+        <p class="hint">
+          Tokens expire after 1 hour and stop working when your login session
+          ends. The token itself is only shown once; rotate it to get a new one,
+          and the old token stops working immediately.
+        </p>
+        <div class="token-actions">
+          <form method="POST" action="/tools/enable">
+            <button type="submit" class="btn btn-secondary">Rotate token</button>
+          </form>
+          <form method="POST" action="/tools/disable">
+            <button type="submit" class="btn btn-danger">Disable access</button>
+          </form>
+        </div>
+      {% else %}
+        <p class="token-status">
+          Unauthenticated access is <span class="badge badge-muted">disabled</span>.
+        </p>
+        <form method="POST" action="/tools/enable">
+          <button type="submit" class="btn">Enable access</button>
+        </form>
+      {% endif %}
+    </section>
+  {% endif %}
+
+  <section>
+    <h3>Available tools</h3>
+    <ul class="list">
+      {% for tool in tools %}
+        <li>
+          <a class="card tool-card" href="/tools/view#{{ tool.name }}">
+            <div class="card-head">
+              <span class="card-title">{{ tool.name }}</span>
+              <span class="badge badge-muted">{{ tool.method }} {{ tool.path }}</span>
+            </div>
+            <p class="card-body">{{ tool.description }}</p>
+          </a>
+        </li>
+      {% endfor %}
+    </ul>
+    <p class="hint">
+      Open the <a href="/tools/view">API reference</a> for request bodies and
+      examples. Pass the token as <code>?token=...</code> or as an
+      <code>Authorization: Bearer ...</code> header.
+    </p>
+  </section>
+{% endblock %}
+
+{% block extra_scripts %}
+  <script>
+    (function () {
+      const button = document.getElementById("copy-api-url");
+      const link = document.getElementById("new-api-url");
+      if (!button || !link) return;
+
+      button.addEventListener("click", async function () {
+        const url = link.textContent.trim();
+        try {
+          await navigator.clipboard.writeText(url);
+          button.textContent = "Copied";
+        } catch (err) {
+          const range = document.createRange();
+          range.selectNodeContents(link);
+          const selection = window.getSelection();
+          selection.removeAllRanges();
+          selection.addRange(range);
+          button.textContent = "Press Ctrl+C to copy";
+        }
+      });
+    })();
+  </script>
+{% endblock %}

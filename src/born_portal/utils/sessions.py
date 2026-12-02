@@ -7,6 +7,10 @@ refresh tokens -- was base64-encoded in the cookie. Signing protects against
 modification but not disclosure, so anyone holding a copy of that cookie could
 read the OAuth tokens. Keeping the data server-side fixes that: the cookie now
 reveals nothing but a random identifier.
+
+:class:`SessionModel` contains the database access shared by the normal request
+path and token-based access. :class:`SqliteSessionStore` adds the request,
+signing and cookie behavior on top of it.
 """
 
 from __future__ import annotations
@@ -21,6 +25,8 @@ from blacksheep.sessions.json import JSONSerializer
 from itsdangerous import BadSignature, SignatureExpired, URLSafeTimedSerializer
 from sqlmodel import Field, SQLModel, select
 from sqlmodel import Session as DbSession
+
+__all__ = ["SessionModel", "SessionRecord", "SqliteSessionStore"]
 
 
 class SessionRecord(SQLModel, table=True):
@@ -37,6 +43,90 @@ class SessionRecord(SQLModel, table=True):
     data: str = ""
     # Unix timestamp after which the session is invalid; 0 means "no expiry".
     expires_at: float = 0.0
+
+    def is_expired(self, now: float | None = None) -> bool:
+        return bool(self.expires_at) and self.expires_at < (now or time.time())
+
+
+class SessionModel:
+    """Read and write :class:`SessionRecord` rows."""
+
+    def __init__(self, engine) -> None:
+        self._engine = engine
+        self._serializer = JSONSerializer()
+
+    def get(self, session_id: str | None) -> Session | None:
+        """Return a session by id, or ``None`` if missing/expired."""
+        if not session_id:
+            return None
+
+        with DbSession(self._engine) as db:
+            record = db.get(SessionRecord, session_id)
+            if record is None:
+                return None
+            if record.is_expired():
+                db.delete(record)
+                db.commit()
+                return None
+            return self._serializer.read(record.data)
+
+    def save(
+        self,
+        session_id: str | None,
+        session: Session,
+        *,
+        expires_at: float | None = None,
+        create: bool = True,
+        update_expiry: bool = True,
+    ) -> str | None:
+        """Persist a session, minting an id when ``create`` is true.
+
+        With ``create=False`` a missing row is left alone (a logged-out session
+        must not be resurrected) and ``None`` is returned. ``update_expiry`` is
+        false for in-place token refreshes, which must not extend the session's
+        lifetime.
+        """
+        payload = self._serializer.write(session)
+        now = time.time()
+
+        with DbSession(self._engine) as db:
+            self._prune_expired(db, now)
+            record = db.get(SessionRecord, session_id) if session_id else None
+            if record is None:
+                if not create:
+                    return None
+                session_id = secrets.token_urlsafe(32)
+                record = SessionRecord(
+                    id=session_id,
+                    data=payload,
+                    expires_at=expires_at or 0.0,
+                )
+            else:
+                record.data = payload
+                if update_expiry:
+                    record.expires_at = expires_at or 0.0
+            db.add(record)
+            db.commit()
+            return session_id
+
+    def delete(self, session_id: str | None) -> None:
+        if not session_id:
+            return
+        with DbSession(self._engine) as db:
+            record = db.get(SessionRecord, session_id)
+            if record is not None:
+                db.delete(record)
+                db.commit()
+
+    def _prune_expired(self, db: DbSession, now: float) -> None:
+        """Remove rows whose expiry has passed (best-effort housekeeping)."""
+        expired = db.exec(
+            select(SessionRecord).where(
+                SessionRecord.expires_at != 0, SessionRecord.expires_at < now
+            )
+        ).all()
+        for record in expired:
+            db.delete(record)
 
 
 class SqliteSessionStore(SessionStore):
@@ -59,67 +149,56 @@ class SqliteSessionStore(SessionStore):
     ) -> None:
         if session_max_age is not None and session_max_age < 1:
             raise ValueError("session_max_age must be a positive number greater than 0")
-        self._engine = engine
+        self._model = SessionModel(engine)
         self._signer = URLSafeTimedSerializer(secret_key)
-        self._serializer = JSONSerializer()
         self._session_cookie = session_cookie
         self.session_max_age = session_max_age
         self._secure = secure
 
     async def load(self, request: Request) -> Session:
-        session_id = self._read_session_id(request)
-        if not session_id:
-            return Session()
-
-        with DbSession(self._engine) as db:
-            record = db.get(SessionRecord, session_id)
-            if record is None:
-                return Session()
-            if _is_expired(record):
-                db.delete(record)
-                db.commit()
-                return Session()
-            return self._serializer.read(record.data)
+        return self._model.get(self._read_session_id(request)) or Session()
 
     async def save(
         self, request: Request, response: Response, session: Session
     ) -> None:
         session_id = self._read_session_id(request)
-        data = session.to_dict()
 
         # An emptied session (e.g. logout) drops the row and clears the cookie
         # rather than leaving an empty record behind.
-        if not data:
-            if session_id:
-                with DbSession(self._engine) as db:
-                    record = db.get(SessionRecord, session_id)
-                    if record is not None:
-                        db.delete(record)
-                        db.commit()
+        if not session.to_dict():
+            self._model.delete(session_id)
             self._clear_cookie(response)
             return
 
-        now = time.time()
-        expires_at = now + self.session_max_age if self.session_max_age else 0.0
-        payload = self._serializer.write(session)
-
-        with DbSession(self._engine) as db:
-            _delete_expired(db, now)
-            record = db.get(SessionRecord, session_id) if session_id else None
-            if record is None:
-                # No server-side session yet: mint a fresh, unguessable id so a
-                # stale or deleted id is never resurrected.
-                session_id = secrets.token_urlsafe(32)
-                record = SessionRecord(
-                    id=session_id, data=payload, expires_at=expires_at
-                )
-            else:
-                record.data = payload
-                record.expires_at = expires_at
-            db.add(record)
-            db.commit()
-
+        expires_at = time.time() + self.session_max_age if self.session_max_age else 0.0
+        session_id = self._model.save(
+            session_id,
+            session,
+            expires_at=expires_at,
+        )
+        assert session_id is not None
         response.set_cookie(self._prepare_cookie(self._signer.dumps(session_id)))
+
+    def read_session_id(self, request: Request) -> str | None:
+        """Return the verified session id carried by the request, if any."""
+        return self._read_session_id(request)
+
+    def load_by_id(self, session_id: str) -> Session | None:
+        """Load a session row directly by id (used by token-based access)."""
+        return self._model.get(session_id)
+
+    def save_by_id(self, session_id: str, session: Session) -> None:
+        """Persist session changes without refreshing its expiry.
+
+        A missing row is ignored: logging out deletes it, and a stale tool token
+        must not resurrect a session.
+        """
+        self._model.save(
+            session_id,
+            session,
+            create=False,
+            update_expiry=False,
+        )
 
     def _read_session_id(self, request: Request) -> str | None:
         raw = request.cookies.get(self._session_cookie)
@@ -151,18 +230,3 @@ class SqliteSessionStore(SessionStore):
         cookie.secure = self._secure
         cookie.same_site = CookieSameSiteMode.LAX
         response.set_cookie(cookie)
-
-
-def _is_expired(record: SessionRecord) -> bool:
-    return bool(record.expires_at) and record.expires_at < time.time()
-
-
-def _delete_expired(db: DbSession, now: float) -> None:
-    """Remove rows whose expiry has passed (best-effort housekeeping)."""
-    expired = db.exec(
-        select(SessionRecord).where(
-            SessionRecord.expires_at != 0, SessionRecord.expires_at < now
-        )
-    ).all()
-    for record in expired:
-        db.delete(record)

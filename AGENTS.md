@@ -42,6 +42,10 @@ src/born_portal/
     sender.py      # send_notification(): deliver + log failures, drop gone endpoints
     routes.py      # /sw.js service worker, /push/vapid, /push/subscribe, /push/unsubscribe
     sw.js          # Service worker: show push notifications, refresh open pages, handle clicks
+  tool/            # Admin-issued tokens for unauthenticated JSON tool calls
+    model.py       # ToolToken (table: tool_tokens; token hashes + session id reference)
+    store.py       # ToolTokenStore — create/rotate/disable per-user tokens (1-hour expiry)
+    routes.py      # /tools index, /tools/view API reference, /tools/api[/song|/playlist] token REST API
   utils/
     backup.py      # SQLite backup/restore helpers (used by the backup/restore CLI)
     parse_dates.py # Date parsing (Swedish/English/ISO): single dates and ranges
@@ -49,7 +53,7 @@ src/born_portal/
     headers.py     # HeaderProvider: registered nav links + attention badge counts
     llm.py         # OpenRouter/OpenAI client wrapper for event and playlist extraction
     search.py      # Kagi subscriber search (session cookie, HTML result parsing)
-    sessions.py    # SqliteSessionStore — server-side sessions backing the cookie session id
+    sessions.py    # SessionModel (SQLite access) + SqliteSessionStore (request/cookie/signing)
     spotify.py     # Spotify Web API helpers (artist/track search, playlist creation)
 templates/         # Jinja2 templates (extends base.html)
 tests/             # pytest tests
@@ -57,7 +61,7 @@ tests/             # pytest tests
 
 ### Infrastructure
 
-- **Database**: `portal.db` (SQLite, gitignored) — auto-created by the stores on first use. Its tables are `upcoming`, `past`, `past_artists`, `artists`, `sessions`, `error_log`, `notifications`, and `push_subscriptions`.
+- **Database**: `portal.db` (SQLite, gitignored) — auto-created by the stores on first use. Its tables are `upcoming`, `past`, `past_artists`, `artists`, `sessions`, `error_log`, `notifications`, `push_subscriptions`, and `tool_tokens`.
 - **Directories**: `shows/` (video source files), `shows_cache/` (converted mp4 streams), `podcasts/` (downloaded audio) — all gitignored via `.gitignore`.
 - **Config**: Env vars in `mise.local.toml` (copy from `mise.local.example`). Required: `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `SECRET_KEY`. Optional: `ADMIN_USERS`, `MODEL`, `OPENROUTER_API_KEY`, `OPENROUTER_API_BASE`, `BASE_URL`, `SHOWS_DIR`, `SHOWS_CACHE_DIR`, `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY`, `VAPID_SUBJECT`, `VAPID_KEY_FILE`, `KAGI_SESSION_TOKEN`.
 
@@ -71,7 +75,7 @@ tests/             # pytest tests
 - `notify <title> [text] [--date YYYY-MM-DD]` — add a notification to the database directly (`-` as text reads stdin; skips duplicates by date + title; pushes to subscribers, awaiting delivery and reporting how many were reached or why it was skipped)
 - `vapid-keys [--regenerate] [--systemd]` — print (or create) the web-push VAPID key pair for `mise.local.toml` (`--systemd` prints systemd `Environment=` lines instead, with the PEM private key on a single line)
 - `search <query>` — search Kagi and print the results (`--json` for raw output); uses `KAGI_SESSION_TOKEN` or `--token`
-- `backup [output]` / `restore [date]` — dump/load the SQLite database; `backup` defaults to `backup-YYYY-MM-DD.sql` and `restore` defaults to the latest one. The machine-local `sessions`, `push_subscriptions` and `error_log` tables are excluded from both directions, so logins, push endpoints and the error log survive a restore
+- `backup [output]` / `restore [date]` — dump/load the SQLite database; `backup` defaults to `backup-YYYY-MM-DD.sql` and `restore` defaults to the latest one. The machine-local `sessions`, `tool_tokens`, `push_subscriptions` and `error_log` tables are excluded from both directions, so logins, tool tokens, push endpoints and the error log survive a restore
 
 The `app` object (BlackSheep `Application`) is the ASGI app that uvicorn serves.
 
@@ -127,6 +131,7 @@ routes.register_routes(app)
 upcoming.register_routes(app, engine, header)
 past.register_routes(app, engine, header)
 playlist.register_routes(app, header)
+tool.register_routes(app, engine, header, session_store)
 podcast.register_routes(app, header)
 show.register_routes(app, header)
 pwa.register_routes(app)

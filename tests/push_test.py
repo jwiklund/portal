@@ -236,7 +236,7 @@ def test_notifications_page_reloads_on_push():
     from born_portal.notifications.routes import linkify
 
     jinja.filters["linkify"] = linkify
-    body = asyncio.run(
+    response = asyncio.run(
         render(
             "notifications.html",
             None,
@@ -247,7 +247,9 @@ def test_notifications_page_reloads_on_push():
             is_admin=True,
             user=None,
         )
-    ).content.body.decode()
+    )
+    assert response.content is not None
+    body = response.content.body.decode()
 
     # The page listens for the service worker's push message and reloads.
     assert "portal-push" in body

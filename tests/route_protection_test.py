@@ -29,6 +29,9 @@ _PUBLIC_HANDLERS = {
     "icon_svg",
     "icon_180",
     "service_worker",
+    "tool_api_index",
+    "tool_api_song",
+    "tool_api_playlist",
 }
 
 

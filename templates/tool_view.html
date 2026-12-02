@@ -1,0 +1,73 @@
+{% extends "base.html" %}
+{% block title %}Tools API{% endblock %}
+
+{% block extra_styles %}
+  .api-tool {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    padding: 1rem 1.25rem;
+    margin-bottom: 1rem;
+  }
+  .api-tool header {
+    display: flex;
+    align-items: baseline;
+    gap: 1rem;
+    flex-wrap: wrap;
+    margin-bottom: 0.5rem;
+  }
+  .api-tool h3 { margin: 0; }
+  .api-tool h4 {
+    font-size: 0.85rem;
+    font-weight: normal;
+    color: var(--text-muted);
+    margin: 1rem 0 0.4rem;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+  }
+  .api-tool p { color: var(--text-soft); font-size: 0.9rem; }
+  .api-tool pre { margin: 0; }
+  .api-tool code { color: var(--text-soft); }
+{% endblock %}
+
+{% block content %}
+  <div class="page-head">
+    <h2>Tools API</h2>
+  </div>
+
+  <p class="hint">
+    The JSON endpoints below are available to agents and scripts. Every request
+    needs an access token, either as <code>?token=...</code> or as an
+    <code>Authorization: Bearer ...</code> header. An admin can create one on
+    the <a href="/tools">Tools page</a>; tokens expire after 1 hour.
+  </p>
+
+  {% for tool in tools %}
+    <article class="api-tool" id="{{ tool.name }}">
+      <header>
+        <h3>{{ tool.name }}</h3>
+        <span class="badge badge-muted">{{ tool.method }} {{ tool.path }}</span>
+      </header>
+      <p>{{ tool.description }}</p>
+
+      <dl class="meta">
+        <dt>Endpoint</dt>
+        <dd><code>{{ tool.method }} {{ tool.path }}</code></dd>
+        <dt>Auth</dt>
+        <dd>Token via query parameter or bearer header</dd>
+      </dl>
+
+      <h4>Request body</h4>
+      {% if tool.body %}
+        <pre>{{ tool.body | tojson(indent=2) }}</pre>
+      {% else %}
+        <p>No request body.</p>
+      {% endif %}
+
+      {% if is_admin %}
+        <h4>Example</h4>
+        <pre>{{ tool.example }}</pre>
+      {% endif %}
+    </article>
+  {% endfor %}
+{% endblock %}

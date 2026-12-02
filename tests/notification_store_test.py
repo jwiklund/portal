@@ -63,6 +63,7 @@ def test_save_updates_existing(tmp_path):
     )
 
     updated = store.get_by_id(note_id)
+    assert updated is not None
     assert updated.title == "Edited"
     assert updated.text == "new body"
     assert updated.read is True
@@ -88,7 +89,9 @@ def test_read_and_delete(tmp_path):
     assert store.unread_count() == 1
     assert store.set_read(note_id) is True
     assert store.unread_count() == 0
-    assert store.get_by_id(note_id).read is True
+    updated = store.get_by_id(note_id)
+    assert updated is not None
+    assert updated.read is True
 
     assert store.set_read(note_id, False) is True
     assert store.unread_count() == 1

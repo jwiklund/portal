@@ -1,6 +1,7 @@
 """Header links and alert markers for admins (unread notifications, errors)."""
 
 import asyncio
+from typing import Any, cast
 
 from born_portal import core
 from born_portal.utils.headers import (
@@ -20,16 +21,18 @@ class _Request:
 
 def _body(monkeypatch, email: str, provider: HeaderProvider, path="/upcoming") -> str:
     monkeypatch.setattr(core, "ADMIN_USERS", {"admin@example.com"})
-    return asyncio.run(
+    response = asyncio.run(
         core.render(
             "notifications.html",
-            _Request(email, provider, path),
+            cast(Any, _Request(email, provider, path)),
             notifications=[],
             new_ids=set(),
             new_count=0,
             push_configured=False,
         )
-    ).content.body.decode()
+    )
+    assert response.content is not None
+    return response.content.body.decode()
 
 
 def _attention(kind: str, count: int, label: str):
