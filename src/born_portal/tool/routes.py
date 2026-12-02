@@ -74,7 +74,11 @@ def _tool_specs() -> list[dict]:
             "description": (
                 "Create a Spotify playlist from artist names, using their top "
                 "tracks. ``name`` defaults to ``event_name`` plus the current "
-                "year. ``per_artist`` optionally overrides the track count."
+                "year. ``per_artist`` optionally overrides the track count. "
+                "This call has a side effect: if it times out, do not retry it "
+                "blindly. The playlist may already have been created (possibly "
+                "with all its tracks), so check Spotify first and only retry if "
+                "it is missing. Retrying can create duplicate playlists."
             ),
             "params": {
                 "event_name": "Alive Festival",
