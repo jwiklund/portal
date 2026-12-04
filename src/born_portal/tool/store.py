@@ -4,40 +4,12 @@ import hashlib
 import secrets
 import time
 
-from sqlalchemy import Engine, inspect, text
+from sqlalchemy import Engine
 from sqlmodel import Session, select
 
 from born_portal.tool.model import ToolToken
 
 TOOL_TOKEN_TTL_SECONDS = 60 * 60
-
-
-def ensure_schema(engine: Engine) -> None:
-    """Apply the small schema changes ``create_all`` cannot make in place.
-
-    SQLite ``CREATE TABLE IF NOT EXISTS`` leaves an existing ``tool_tokens``
-    table untouched, so databases created before token expiry was introduced
-    need an ``ALTER TABLE``. Existing tokens get a fresh one-hour window.
-    """
-    inspector = inspect(engine)
-    if "tool_tokens" not in inspector.get_table_names():
-        return
-
-    columns = {column["name"] for column in inspector.get_columns("tool_tokens")}
-    if "expires_at" in columns:
-        return
-
-    with engine.begin() as connection:
-        connection.execute(
-            text(
-                "ALTER TABLE tool_tokens "
-                "ADD COLUMN expires_at FLOAT NOT NULL DEFAULT 0"
-            )
-        )
-        connection.execute(
-            text("UPDATE tool_tokens SET expires_at = :expires_at"),
-            {"expires_at": time.time() + TOOL_TOKEN_TTL_SECONDS},
-        )
 
 
 def _hash_token(token: str) -> str:

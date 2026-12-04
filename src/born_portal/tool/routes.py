@@ -27,7 +27,7 @@ from born_portal.core import ADMIN_ROLE, BASE_URL, VIEWER_ROLE, render
 from born_portal.tool import tool_playlist, tool_song
 from born_portal.tool.common import ToolAuthError, json_error
 from born_portal.tool.jobs import PlaylistJobs
-from born_portal.tool.store import ToolTokenStore, ensure_schema
+from born_portal.tool.store import ToolTokenStore
 from born_portal.utils import spotify
 
 _FLASH_KEY = "tool_token_flash"
@@ -100,7 +100,6 @@ def _is_same_origin(request: Request) -> bool:
 
 
 def register_routes(app, engine, header, session_store):
-    ensure_schema(engine)
     store = ToolTokenStore(engine)
     jobs = PlaylistJobs()
 
