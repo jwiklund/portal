@@ -24,7 +24,7 @@ from born_portal import (
 )
 from born_portal.auth import configure as configure_auth
 from born_portal.core import DB_URL, ENV, SECRET_KEY
-from born_portal.utils import backup, headers, search
+from born_portal.utils import backup, headers, search, spotify
 from born_portal.utils.sessions import SqliteSessionStore
 
 logging.basicConfig(
@@ -282,6 +282,20 @@ def main(argv=None):
         "--json", action="store_true", help="Output JSON instead of text"
     )
 
+    artist_parser = subparsers.add_parser("artist", help="Search Spotify for artists")
+    artist_parser.add_argument("query", help="Artist search query")
+    artist_parser.add_argument(
+        "--token",
+        required=True,
+        help="Spotify user access token (from a logged-in session)",
+    )
+    artist_parser.add_argument(
+        "--limit", type=int, default=8, help="Maximum number of results"
+    )
+    artist_parser.add_argument(
+        "--json", action="store_true", help="Output JSON instead of text"
+    )
+
     subparsers.add_parser(
         "init-db", help="Initialize the SQLite database with WAL mode"
     )
@@ -379,6 +393,22 @@ def main(argv=None):
             _print_search_results(results)
         return
 
+    if args.command == "artist":
+
+        async def _search_artists():
+            return await spotify.search_artists(args.token, args.query, args.limit)
+
+        try:
+            artists = asyncio.run(_search_artists())
+        except spotify.SpotifyError as e:
+            parser.error(str(e))
+
+        if args.json:
+            print(json.dumps(artists, indent=2, ensure_ascii=False))
+        else:
+            _print_artists(artists)
+        return
+
     if args.command == "potential":
         _list_potential(args.source, args.json, args.refresh, args.duplicates)
         return
@@ -402,6 +432,18 @@ def _print_search_results(results: list[search.SearchResult]) -> None:
             print(f"   {result['published']}")
         if result["snippet"]:
             print(f"   {result['snippet']}")
+        print()
+
+
+def _print_artists(artists: list[dict]) -> None:
+    if not artists:
+        print("No results")
+        return
+    for rank, artist in enumerate(artists, start=1):
+        print(f"{rank}. {artist['name']}")
+        print(f"   {artist['spotify_uri']}")
+        if artist.get("image"):
+            print(f"   {artist['image']}")
         print()
 
 

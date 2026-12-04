@@ -2,7 +2,7 @@
 
 from typing import Any, cast
 
-import born_portal.tool.routes as routes
+import born_portal.tool.common as common
 
 
 class _Request:
@@ -11,7 +11,7 @@ class _Request:
 
 
 def _params(query: dict) -> dict:
-    return routes._query_params(cast(Any, _Request(query)))
+    return common.query_params(cast(Any, _Request(query)))
 
 
 def test_single_values_are_unwrapped():

@@ -7,6 +7,7 @@ added to a new playlist named after the event and year.
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Callable
 
 from born_portal.core import current_year
 from born_portal.utils import spotify
@@ -20,7 +21,7 @@ MAX_TRACKS_PER_ARTIST = 10
 
 # Look artists up concurrently, but cap how many Spotify requests are in flight
 # at once to stay well clear of the API's rate limits.
-MAX_CONCURRENT_ARTIST_LOOKUPS = 5
+MAX_CONCURRENT_ARTIST_LOOKUPS = 4
 
 
 def tracks_per_artist(artist_count: int) -> int:
@@ -51,22 +52,41 @@ async def build_playlist(
     *,
     per_artist: int | None = None,
     public: bool = False,
+    on_progress: Callable[[int, int], None] | None = None,
 ) -> dict:
     """Create a playlist with the top tracks of the given artists.
 
     When ``per_artist`` is omitted it is derived from the number of artists
-    so the playlist ends up near ``TARGET_TRACKS``.
+    so the playlist ends up near ``TARGET_TRACKS``. ``on_progress`` is called
+    with ``(completed, total)`` after each artist lookup finishes.
     """
+    # Case-insensitive duplicate names would each consume a Spotify search.
+    unique_names: list[str] = []
+    seen_names: set[str] = set()
+    for artist_name in artist_names:
+        key = artist_name.strip().lower()
+        if key and key not in seen_names:
+            seen_names.add(key)
+            unique_names.append(artist_name)
+    artist_names = unique_names
+
     if per_artist is None:
         per_artist = tracks_per_artist(len(artist_names))
 
     limiter = asyncio.Semaphore(MAX_CONCURRENT_ARTIST_LOOKUPS)
+    total = len(artist_names)
+    completed = 0
 
     async def _tracks_for(artist_name: str) -> list[dict]:
+        nonlocal completed
         async with limiter:
-            return await spotify.top_tracks_for_artist(
+            tracks = await spotify.top_tracks_for_artist(
                 access_token, artist_name, per_artist
             )
+        completed += 1
+        if on_progress is not None:
+            on_progress(completed, total)
+        return tracks
 
     # Gather in input order so the playlist keeps a deterministic track order.
     results = await asyncio.gather(

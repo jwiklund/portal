@@ -150,3 +150,60 @@ def test_create_playlist_builds_a_web_url_when_spotify_omits_it(monkeypatch):
 
     created = asyncio.run(spotify.create_playlist("token", "Party", []))
     assert created["url"] == "https://open.spotify.com/playlist/pl2"
+
+
+def test_quota_error_reports_the_retry_window(monkeypatch):
+    monkeypatch.setattr(spotify, "_quota_blocked_until", 0.0)
+    monkeypatch.setattr(spotify, "_quota_message", "")
+
+    class _Response:
+        headers = {"retry-after": "7200"}
+
+    error = spotify._quota_error(_Response())
+    assert "2 hours" in str(error)
+    assert spotify._quota_blocked_until > time.monotonic()
+
+    with pytest.raises(spotify.SpotifyError, match="quota is exhausted"):
+        spotify._raise_if_quota_blocked()
+
+
+def test_session_search_uses_the_user_token(monkeypatch):
+    async def user_token(session):
+        return "user-token"
+
+    async def search(token, query, limit):
+        assert token == "user-token"
+        return [{"name": "ok"}]
+
+    monkeypatch.setattr(spotify, "require_user_token", user_token)
+    monkeypatch.setattr(spotify, "search_artists", search)
+
+    assert asyncio.run(spotify.search_artists_for_session({}, "q")) == [{"name": "ok"}]
+
+
+def test_session_search_requires_a_logged_in_user(monkeypatch):
+    async def user_token(session):
+        raise SpotifyError("Spotify is not connected")
+
+    async def search(token, query, limit):
+        raise AssertionError("search must not run without a user token")
+
+    monkeypatch.setattr(spotify, "require_user_token", user_token)
+    monkeypatch.setattr(spotify, "search_artists", search)
+
+    with pytest.raises(SpotifyError, match="not connected"):
+        asyncio.run(spotify.search_artists_for_session({}, "q"))
+
+
+def test_session_track_search_uses_the_user_token(monkeypatch):
+    async def user_token(session):
+        return "user-token"
+
+    async def search(token, query, limit):
+        assert token == "user-token"
+        return [{"name": "track"}]
+
+    monkeypatch.setattr(spotify, "require_user_token", user_token)
+    monkeypatch.setattr(spotify, "search_tracks", search)
+
+    assert asyncio.run(spotify.search_tracks_for_session({}, "q")) == [{"name": "track"}]

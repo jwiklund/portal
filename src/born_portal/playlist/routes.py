@@ -223,8 +223,7 @@ def register_routes(app, header):
             return json_response({"results": []})
 
         try:
-            access_token = await spotify.require_user_token(request.session)
-            results = await playlist.search_artists(access_token, query)
+            results = await spotify.search_artists_for_session(request.session, query)
         except spotify.SpotifyError as e:
             # A normal JSON body, not a 5xx: reverse proxies (e.g. Cloudflare)
             # replace upstream 5xx responses with their own HTML error page,

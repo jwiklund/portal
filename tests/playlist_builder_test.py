@@ -172,8 +172,56 @@ def test_build_playlist_explicit_limit_overrides_dynamic(monkeypatch):
     assert limits == [2, 2, 2, 2, 2]
 
 
+def test_build_playlist_dedupes_artist_names(monkeypatch):
+    import asyncio
+
+    calls = []
+
+    async def top_tracks_for_artist(access_token, name, limit):
+        calls.append(name)
+        return []
+
+    monkeypatch.setattr(spotify, "top_tracks_for_artist", top_tracks_for_artist)
+    monkeypatch.setattr(spotify, "create_playlist", _fake_create_playlist([]))
+
+    asyncio.run(
+        build_playlist("token", ["Alpha", "alpha", "BETA", "Beta"], "Party 2025")
+    )
+
+    assert [name.lower() for name in calls] == ["alpha", "beta"]
+
+
+def test_build_playlist_reports_artist_progress(monkeypatch):
+    import asyncio
+
+    progress = []
+
+    monkeypatch.setattr(
+        spotify,
+        "top_tracks_for_artist",
+        _fake_top_tracks({"A": [], "B": []}),
+    )
+    monkeypatch.setattr(spotify, "create_playlist", _fake_create_playlist([]))
+
+    asyncio.run(
+        build_playlist(
+            "token",
+            ["A", "B"],
+            "Party 2025",
+            on_progress=lambda done, total: progress.append((done, total)),
+        )
+    )
+
+    assert sorted(progress) == [(1, 2), (2, 2)]
+
+
 def test_build_playlist_looks_up_artists_concurrently(monkeypatch):
     import asyncio
+
+    import born_portal.playlist.builder as builder
+
+    # The production cap is configurable; exercise the concurrency here.
+    monkeypatch.setattr(builder, "MAX_CONCURRENT_ARTIST_LOOKUPS", 5)
 
     state = {"active": 0, "peak": 0}
 

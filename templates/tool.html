@@ -28,6 +28,19 @@
     {% endif %}
   </p>
 
+  {% if not spotify_connected %}
+    <div class="msg msg-error">
+      {% if is_admin %}
+        These tools require a Spotify login. Song search and playlist creation
+        will fail until you <a href="/spotify/login?next=/tools">connect your
+        Spotify account</a>.
+      {% else %}
+        These tools require a Spotify login. Ask an admin to connect Spotify
+        before using them.
+      {% endif %}
+    </div>
+  {% endif %}
+
   {% if is_admin %}
     {% if new_api_url %}
       <div class="msg msg-success">
@@ -47,14 +60,6 @@
 
     {% if error %}
       <div class="msg msg-error">{{ error }}</div>
-    {% endif %}
-
-    {% if not spotify_connected %}
-      <div class="msg msg-warn">
-        Spotify is not connected. Song search and playlist creation will fail
-        until you <a href="/spotify/login?next=/tools">connect your Spotify
-        account</a>.
-      </div>
     {% endif %}
 
     <section>

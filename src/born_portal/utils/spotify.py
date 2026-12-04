@@ -3,10 +3,8 @@
 Artist/track search and name lookups use the logged-in user's access token
 (the authorization code flow), shared by the festival and playlist pages.
 Creating a playlist uses the same token, so the user grants the
-``playlist-modify-*`` scopes once. Spotify's client credentials flow is no
-longer used: since the February 2026 Web API changes it is being withdrawn for
-metadata endpoints and requires a Premium app owner, and user tokens are now
-required for reliable access.
+``playlist-modify-*`` scopes once. There is no app-token/client-credentials
+path for search: every search runs as the logged-in user.
 """
 
 from __future__ import annotations
@@ -44,6 +42,40 @@ class SpotifyError(Exception):
     pass
 
 
+# Spotify's app-wide request quota. When a 429 QUOTA_EXCEEDED response arrives,
+# stop issuing requests until Retry-After passes instead of hammering the API.
+_quota_blocked_until = 0.0
+_quota_message = ""
+
+
+def _raise_if_quota_blocked() -> None:
+    if _quota_blocked_until > time.monotonic():
+        raise SpotifyError(_quota_message or "Spotify's request quota is exhausted.")
+
+
+def _quota_error(resp) -> SpotifyError:
+    global _quota_blocked_until, _quota_message
+
+    raw = resp.headers.get("retry-after")
+    try:
+        seconds = max(1, int(raw)) if raw else 60
+    except (TypeError, ValueError):
+        seconds = 60
+
+    _quota_blocked_until = time.monotonic() + seconds
+    minutes = max(1, round(seconds / 60))
+    if minutes >= 60:
+        hours, rest = divmod(minutes, 60)
+        wait = f"{hours} hour{'s' if hours != 1 else ''}"
+        if rest:
+            wait += f" {rest} minute{'s' if rest != 1 else ''}"
+    else:
+        wait = f"{minutes} minute{'s' if minutes != 1 else ''}"
+
+    _quota_message = f"Spotify's request quota is exhausted. Try again in about {wait}."
+    return SpotifyError(_quota_message)
+
+
 async def search_artists(access_token: str, query: str, limit: int = 8) -> list[dict]:
     """Search Spotify for artists. Returns [{name, spotify_uri, image}]."""
     items = await _search(access_token, query, "artist", limit)
@@ -61,6 +93,18 @@ async def search_tracks(access_token: str, query: str, limit: int = 8) -> list[d
     """Search Spotify for tracks. Returns [{name, artist, spotify_uri, image}]."""
     items = await _search(access_token, query, "track", limit)
     return [_track_from_item(item) for item in items]
+
+
+async def search_artists_for_session(session, query: str, limit: int = 8) -> list[dict]:
+    """Search artists using the logged-in user's Spotify token."""
+    token = await require_user_token(session)
+    return await search_artists(token, query, limit)
+
+
+async def search_tracks_for_session(session, query: str, limit: int = 8) -> list[dict]:
+    """Search tracks using the logged-in user's Spotify token."""
+    token = await require_user_token(session)
+    return await search_tracks(token, query, limit)
 
 
 async def lookup_artist(access_token: str, name: str) -> dict | None:
@@ -132,12 +176,15 @@ def _track_from_item(item: dict) -> dict:
 
 
 async def _search(access_token: str, query: str, kind: str, limit: int) -> list[dict]:
+    _raise_if_quota_blocked()
     async with httpx2.AsyncClient() as client:
         resp = await client.get(
             _SEARCH_URL,
             params={"q": query, "type": kind, "limit": limit},
             headers={"Authorization": f"Bearer {access_token}"},
         )
+    if resp.status_code == 429:
+        raise _quota_error(resp)
     if resp.status_code >= 400:
         raise SpotifyError(_error_message(resp))
     data = resp.json()
@@ -287,12 +334,15 @@ async def _token_request(data: dict) -> dict:
 
 
 async def _api_post(path: str, access_token: str, json_body: dict) -> dict:
+    _raise_if_quota_blocked()
     async with httpx2.AsyncClient() as client:
         resp = await client.post(
             _API_URL + path,
             json=json_body,
             headers={"Authorization": f"Bearer {access_token}"},
         )
+    if resp.status_code == 429:
+        raise _quota_error(resp)
     if resp.status_code >= 400:
         raise SpotifyError(_error_message(resp))
     return resp.json()

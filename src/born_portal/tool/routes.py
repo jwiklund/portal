@@ -8,35 +8,29 @@ anonymous at the HTTP layer and authenticate by presenting that token
 the admin's server-side session, referenced by id from the token, so they can use
 the Spotify credentials the admin connected. When that session expires or is
 logged out, the token stops working; session data is never copied into the token.
+
+The individual tools live in :mod:`born_portal.tool.tool_song` and
+:mod:`born_portal.tool.tool_playlist`; this module owns token auth, the human
+pages, and the shared helpers those modules need.
 """
 
 from __future__ import annotations
 
-import json
 from urllib.parse import urlsplit
 
 from blacksheep import Request
 from blacksheep.server.responses import json as json_response
 from blacksheep.server.responses import redirect, text
 
-from born_portal import playlist
 from born_portal.auth.guard import allow_anonymous, auth
-from born_portal.core import (
-    ADMIN_ROLE,
-    BASE_URL,
-    VIEWER_ROLE,
-    current_year,
-    render,
-)
-from born_portal.errors import record_error
+from born_portal.core import ADMIN_ROLE, BASE_URL, VIEWER_ROLE, render
+from born_portal.tool import tool_playlist, tool_song
+from born_portal.tool.common import ToolAuthError, json_error
+from born_portal.tool.jobs import PlaylistJobs
 from born_portal.tool.store import ToolTokenStore, ensure_schema
 from born_portal.utils import spotify
 
 _FLASH_KEY = "tool_token_flash"
-
-
-class ToolAuthError(Exception):
-    """A tool request did not present a valid access token."""
 
 
 def _tool_specs() -> list[dict]:
@@ -53,48 +47,8 @@ def _tool_specs() -> list[dict]:
             "params": None,
             "example": f'curl "{base}/tools/api?token=YOUR_TOKEN"',
         },
-        {
-            "name": "song",
-            "method": "GET",
-            "path": "/tools/api/song",
-            "description": (
-                "Search Spotify for songs and/or artists. ``type`` is "
-                "``artist``, ``track`` or ``both`` (the default)."
-            ),
-            "params": {"q": "radiohead", "type": "both", "limit": 8},
-            "example": (
-                f'curl "{base}/tools/api/song'
-                '?token=YOUR_TOKEN&q=radiohead&type=both"'
-            ),
-        },
-        {
-            "name": "playlist",
-            "method": "GET",
-            "path": "/tools/api/playlist",
-            "description": (
-                "Create a Spotify playlist from artist names, using their top "
-                "tracks. ``name`` defaults to ``event_name`` plus the current "
-                "year. ``per_artist`` optionally overrides the track count. "
-                "This call has a side effect: if it times out, do not retry it "
-                "blindly. The playlist may already have been created (possibly "
-                "with all its tracks), so check Spotify first and only retry if "
-                "it is missing. Retrying can create duplicate playlists."
-            ),
-            "params": {
-                "event_name": "Alive Festival",
-                "year": 2026,
-                "artists": ["Artist One", "Artist Two"],
-                "per_artist": 4,
-                "public": False,
-            },
-            "example": (
-                f'curl -G "{base}/tools/api/playlist" \\\n'
-                '  --data-urlencode "token=YOUR_TOKEN" \\\n'
-                '  --data-urlencode "event_name=Alive Festival" \\\n'
-                '  --data-urlencode "artists=Artist One" \\\n'
-                '  --data-urlencode "artists=Artist Two"'
-            ),
-        },
+        tool_song.tool_spec(base),
+        tool_playlist.tool_spec(base),
     ]
 
 
@@ -145,83 +99,14 @@ def _is_same_origin(request: Request) -> bool:
     return supplied is not None and supplied == expected
 
 
-def _query_params(request: Request) -> dict:
-    """Read query parameters, keeping repeated keys as a list.
-
-    A key that appears once is returned as a plain string; a key that appears
-    more than once (e.g. ``artists``) is returned as a list of strings.
-    """
-    params: dict = {}
-    for key, values in request.query.items():
-        items = [value for value in values if value is not None]
-        if not items:
-            continue
-        params[key] = items[0] if len(items) == 1 else items
-    return params
-
-
-def _parse_year(value) -> int | None:
-    if isinstance(value, bool):
-        return None
-    if isinstance(value, int):
-        year = value
-    else:
-        try:
-            year = int(str(value or "").strip())
-        except (TypeError, ValueError):
-            return None
-    return year if 1990 <= year <= 2100 else None
-
-
-def _parse_positive_int(value) -> int | None:
-    if isinstance(value, bool):
-        return None
-    try:
-        number = int(str(value).strip())
-    except (TypeError, ValueError):
-        return None
-    return number if 1 <= number <= 50 else None
-
-
-def _parse_bool(value) -> bool:
-    if isinstance(value, bool):
-        return value
-    return str(value or "").strip().lower() in {"1", "true", "yes", "on"}
-
-
-def _artist_names(raw) -> list[str]:
-    if isinstance(raw, str):
-        try:
-            parsed = json.loads(raw)
-        except (TypeError, ValueError):
-            parsed = None
-        if isinstance(parsed, list):
-            raw = parsed
-        else:
-            raw = [part for part in raw.split(",")]
-    if not isinstance(raw, list):
-        return []
-
-    names: list[str] = []
-    for item in raw:
-        if isinstance(item, str):
-            name = item.strip()
-        elif isinstance(item, dict):
-            name = str(item.get("name") or "").strip()
-        else:
-            name = ""
-        if name:
-            names.append(name)
-    return names
-
-
-def _json_error(message: str, status: int = 400) -> object:
-    return json_response({"error": message}, status=status)
-
-
 def register_routes(app, engine, header, session_store):
     ensure_schema(engine)
     store = ToolTokenStore(engine)
+    jobs = PlaylistJobs()
+
+    @app.on_stop
+    async def _cancel_playlist_jobs():
+        jobs.cancel_all()
 
     header.register("/tools", "Tools", section="menu", order=70)
 
@@ -240,11 +125,19 @@ def register_routes(app, engine, header, session_store):
         # copied into the token row and usage is not recorded.
         session = session_store.load_by_id(row.session_id) if row.session_id else None
         if session is None:
+            # The access was effectively disabled (logged out or expired), so
+            # forget any playlist jobs started through that session.
+            if row.session_id:
+                jobs.cancel_for_session(row.session_id)
             raise ToolAuthError(
                 "The session behind this token has expired. Create a new token on "
                 "/tools."
             )
         return row, session
+
+    def _persist_session(row, session) -> None:
+        if session.modified:
+            session_store.save_by_id(row.session_id, session)
 
     async def _access_token(session):
         try:
@@ -286,7 +179,9 @@ def register_routes(app, engine, header, session_store):
     async def tool_disable(request: Request):
         if not _is_same_origin(request):
             return text("Cross-origin request rejected.", status=403)
-        store.disable(request.session.get("user") or "")
+        user = request.session.get("user") or ""
+        jobs.cancel_for_user(user)
+        store.disable(user)
         return redirect("/tools")
 
     @app.router.get("/tools/view")
@@ -304,7 +199,7 @@ def register_routes(app, engine, header, session_store):
         try:
             row, _ = _authorize(request)
         except ToolAuthError as e:
-            return _json_error(str(e), status=401)
+            return json_error(str(e), status=401)
 
         return json_response(
             {
@@ -328,98 +223,10 @@ def register_routes(app, engine, header, session_store):
             }
         )
 
-    @app.router.get("/tools/api/song")
-    @allow_anonymous()
-    async def tool_api_song(request: Request):
-        try:
-            _, session = _authorize(request)
-        except ToolAuthError as e:
-            return _json_error(str(e), status=401)
-
-        data = _query_params(request)
-        query = str(data.get("q") or data.get("query") or "").strip()
-        kind = str(data.get("type") or "both").strip().lower()
-        if kind not in {"artist", "track", "song", "both"}:
-            return _json_error("type must be artist, track or both")
-        if not query:
-            return _json_error("q is required")
-
-        limit = _parse_positive_int(data.get("limit")) or 8
-
-        try:
-            access_token = await _access_token(session)
-        except spotify.SpotifyError as e:
-            return _json_error(str(e), status=503)
-        if not access_token:
-            return _json_error(
-                "Spotify is not connected for this tool token. "
-                "Connect Spotify on /tools and create a new token.",
-                status=503,
-            )
-
-        result: dict = {"query": query, "type": kind}
-        try:
-            if kind in {"artist", "both"}:
-                result["artists"] = await spotify.search_artists(
-                    access_token, query, limit
-                )
-            if kind in {"track", "song", "both"}:
-                result["tracks"] = await spotify.search_tracks(
-                    access_token, query, limit
-                )
-        except spotify.SpotifyError as e:
-            return _json_error(str(e), status=502)
-        except Exception as e:  # noqa: BLE001
-            await record_error(request, e, context={"tool": "song", "query": query})
-            return _json_error("Spotify search failed.", status=502)
-        return json_response(result)
-
-    @app.router.get("/tools/api/playlist")
-    @allow_anonymous()
-    async def tool_api_playlist(request: Request):
-        try:
-            _, session = _authorize(request)
-        except ToolAuthError as e:
-            return _json_error(str(e), status=401)
-
-        data = _query_params(request)
-        artist_names = _artist_names(data.get("artists"))
-        if not artist_names:
-            return _json_error("artists is required (a list of artist names)")
-
-        event_name = str(data.get("event_name") or data.get("event") or "").strip()
-        year = _parse_year(data.get("year")) or current_year()
-        name = str(data.get("name") or "").strip() or playlist.playlist_name(
-            event_name, year
-        )
-        per_artist = _parse_positive_int(data.get("per_artist"))
-        public = _parse_bool(data.get("public"))
-
-        try:
-            access_token = await _access_token(session)
-        except spotify.SpotifyError as e:
-            return _json_error(str(e), status=503)
-        if not access_token:
-            return _json_error(
-                "Spotify is not connected for this tool token. "
-                "Connect Spotify on /tools and create a new token.",
-                status=503,
-            )
-
-        try:
-            created = await playlist.build_playlist(
-                access_token,
-                artist_names,
-                name,
-                per_artist=per_artist,
-                public=public,
-            )
-        except spotify.SpotifyError as e:
-            return _json_error(str(e), status=502)
-        except Exception as e:  # noqa: BLE001
-            await record_error(request, e, context={"tool": "playlist", "name": name})
-            return _json_error("Could not create the playlist.", status=502)
-        return json_response({"playlist": created})
+    tool_song.register_routes(app, _authorize, _persist_session)
+    tool_playlist.register_routes(
+        app, _authorize, _access_token, jobs, _persist_session
+    )
 
 
 def _flash(session, *, api_url=None, error=None) -> None:

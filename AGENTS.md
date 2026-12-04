@@ -44,8 +44,12 @@ src/born_portal/
     sw.js          # Service worker: show push notifications, refresh open pages, handle clicks
   tool/            # Admin-issued tokens for unauthenticated JSON tool calls
     model.py       # ToolToken (table: tool_tokens; token hashes + session id reference)
+    common.py      # Shared query parsing and JSON error helpers for tool endpoints
+    jobs.py        # PlaylistJobs — in-memory background playlist jobs (idempotent per session/request)
     store.py       # ToolTokenStore — create/rotate/disable per-user tokens (1-hour expiry)
-    routes.py      # /tools index, /tools/view API reference, /tools/api[/song|/playlist] token REST API
+    tool_song.py   # GET /tools/api/song — Spotify song/artist search
+    tool_playlist.py # GET /tools/api/playlist — background Spotify playlist creation
+    routes.py      # /tools pages, token auth, /tools/api discovery, shared wiring
   utils/
     backup.py      # SQLite backup/restore helpers (used by the backup/restore CLI)
     parse_dates.py # Date parsing (Swedish/English/ISO): single dates and ranges
@@ -75,6 +79,7 @@ tests/             # pytest tests
 - `notify <title> [text] [--date YYYY-MM-DD]` — add a notification to the database directly (`-` as text reads stdin; skips duplicates by date + title; pushes to subscribers, awaiting delivery and reporting how many were reached or why it was skipped)
 - `vapid-keys [--regenerate] [--systemd]` — print (or create) the web-push VAPID key pair for `mise.local.toml` (`--systemd` prints systemd `Environment=` lines instead, with the PEM private key on a single line)
 - `search <query>` — search Kagi and print the results (`--json` for raw output); uses `KAGI_SESSION_TOKEN` or `--token`
+- `artist <query>` — search Spotify for artists and print them (`--json` for raw output, `--limit`); requires `--token`, a user access token from a logged-in session (there is no app-token search path)
 - `backup [output]` / `restore [date]` — dump/load the SQLite database; `backup` defaults to `backup-YYYY-MM-DD.sql` and `restore` defaults to the latest one. The machine-local `sessions`, `tool_tokens`, `push_subscriptions` and `error_log` tables are excluded from both directions, so logins, tool tokens, push endpoints and the error log survive a restore
 
 The `app` object (BlackSheep `Application`) is the ASGI app that uvicorn serves.
