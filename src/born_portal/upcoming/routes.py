@@ -1,4 +1,5 @@
 from datetime import UTC, datetime
+from urllib.parse import quote
 
 from blacksheep import Request
 from blacksheep.server.responses import redirect
@@ -130,6 +131,14 @@ def register_routes(app, engine, header):
                 "date_end": end_date,
             }
 
+        def more_info_url(cluster: potential.EventCluster) -> str:
+            links = [
+                source_event.event.url
+                for source_event in [cluster.primary, *cluster.alternatives]
+            ]
+            query = f"can you find more info about link {' '.join(links)}"
+            return f"https://assistant.kagi.com/?q={quote(query)}"
+
         clusters = [
             {
                 "primary": render_source_event(cluster.primary, cluster.date),
@@ -141,6 +150,7 @@ def register_routes(app, engine, header):
                     source_event.event.url in existing
                     for source_event in [cluster.primary, *cluster.alternatives]
                 ),
+                "more_info_url": more_info_url(cluster),
             }
             for cluster in potential.cluster_results(results)
             if _is_upcoming(cluster.date, today)
