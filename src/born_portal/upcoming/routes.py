@@ -60,7 +60,6 @@ def _apply_stored_info(event: UpcomingData, info) -> None:
             event.description, f"Store location: {info.store_location}"
         )
     if info.ticket_link:
-        event.ticket = True
         event.description = _append_paragraph(
             event.description, f"Tickets: {info.ticket_link}"
         )

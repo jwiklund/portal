@@ -55,5 +55,5 @@ def test_ticket_link_is_appended_once():
     _apply_stored_info(event, info)
     _apply_stored_info(event, info)
 
-    assert event.ticket is True
+    assert event.ticket is False
     assert event.description == "Scraped\n\nTickets: https://tickets/a"
