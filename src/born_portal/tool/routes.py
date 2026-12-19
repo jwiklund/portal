@@ -225,9 +225,9 @@ def register_routes(app, engine, header, session_store):
         docs_url = f"{base}/tools/api?token={token}"
         prompt = (
             textwrap.dedent(
-                f"""can you find more info about link {' '.join(links)}, show me what should can find
-                and add a link to {tool_url} with query parameters
-                location, ticket_link, location, description
+                f"""can you find more info about link {' '.join(links)},
+                show me what you find out and add a link to {tool_url}
+                with query parameters: location, ticket_link, location, description
                 """
             )
         )
