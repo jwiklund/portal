@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
+import functools
 import json
 
-from blacksheep import Request
+from blacksheep import Request, Response
 from blacksheep.server.responses import json as json_response
 
 
@@ -84,3 +85,19 @@ def artist_names(raw) -> list[str]:
 
 def json_error(message: str, status: int = 400) -> object:
     return json_response({"error": message}, status=status)
+
+
+def head_aware(handler):
+    """Strip the response body from HEAD requests while keeping status/headers."""
+
+    @functools.wraps(handler)
+    async def wrapped(request: Request):
+        response = await handler(request)
+        if request.method != "HEAD":
+            return response
+        headers = list(response.headers)
+        if not response.has_header(b"content-type"):
+            headers.append((b"Content-Type", b"application/json"))
+        return Response(response.status, headers, None)
+
+    return wrapped

@@ -39,7 +39,9 @@
     The JSON endpoints below are available to agents and scripts. Every request
     needs an access token, either as <code>?token=...</code> or as an
     <code>Authorization: Bearer ...</code> header. An admin can create one on
-    the <a href="/tools">Tools page</a>; tokens expire after 1 hour.
+    the <a href="/tools">Tools page</a>; tokens expire after 1 hour. All
+    endpoints also accept <code>HEAD</code> to check the token and parameters
+    without running the tool.
   </p>
 
   {% for tool in tools %}

@@ -194,14 +194,21 @@ def test_store_tool_rejects_non_http_ticket_links(tmp_path):
         await app.start()
         client = TestClient(app)
 
-        rejected = await client.get(
+        rejected = await client.head(
             f"/tools/api/store?token={token}&ticket_link=javascript:alert(1)"
         )
         assert rejected.status == 400
-        body = json.loads(await rejected.text())
-        assert "http" in body["error"]
-        # A rejected call must not consume the single-use session.
+        assert await rejected.text() == ""
+
+        checked = await client.head(
+            f"/tools/api/store?token={token}&location=Venue"
+            "&ticket_link=https://tickets.example.com/event"
+        )
+        assert checked.status == 200
+        assert await checked.text() == ""
+        # HEAD must not consume the single-use session or store anything.
         assert tokens.find_by_token(token) is not None
+        assert EventInfoStore(engine).get("https://event/a") is None
 
         stored = await client.get(
             f"/tools/api/store?token={token}&location=Venue"

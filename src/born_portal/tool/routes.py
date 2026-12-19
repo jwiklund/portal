@@ -16,6 +16,7 @@ pages, and the shared helpers those modules need.
 
 from __future__ import annotations
 
+import textwrap
 from urllib.parse import quote, urlsplit
 
 from blacksheep import Request
@@ -23,9 +24,9 @@ from blacksheep.server.responses import json as json_response
 from blacksheep.server.responses import redirect, text
 
 from born_portal.auth.guard import allow_anonymous, auth
-from born_portal.core import ADMIN_ROLE, BASE_URL, VIEWER_ROLE, form_value, render
+from born_portal.core import ADMIN_ROLE, BASE_URL, form_value, render
 from born_portal.tool import tool_playlist, tool_song, tool_store
-from born_portal.tool.common import ToolAuthError, json_error
+from born_portal.tool.common import ToolAuthError, head_aware, json_error
 from born_portal.tool.jobs import PlaylistJobs
 from born_portal.tool.store import EventInfoStore, ToolTokenStore
 from born_portal.utils import spotify
@@ -223,10 +224,12 @@ def register_routes(app, engine, header, session_store):
         tool_url = f"{base}/tools/api/store?token={token}"
         docs_url = f"{base}/tools/api?token={token}"
         prompt = (
-            f"can you find more info about link {' '.join(links)}, store "
-            "location, ticket link, location, description using this tool: "
-            f"{tool_url} (tool documentation: {docs_url}) then show me "
-            "everything you found (and mark the things saved)"
+            textwrap.dedent(
+                f"""can you find more info about link {' '.join(links)}, show me what should can find
+                and add a link to {tool_url} with query parameters
+                location, ticket_link, location, description
+                """
+            )
         )
         return redirect(f"https://assistant.kagi.com/?q={quote(prompt)}")
 
@@ -240,7 +243,9 @@ def register_routes(app, engine, header, session_store):
         )
 
     @app.router.get("/tools/api")
+    @app.router.head("/tools/api")
     @allow_anonymous()
+    @head_aware
     async def tool_api_index(request: Request):
         try:
             row, _ = _authorize(request)
@@ -252,7 +257,9 @@ def register_routes(app, engine, header, session_store):
                 "description": (
                     "The token used to call this endpoint is required for every "
                     "tool call. Pass it as ?token=... or an Authorization: Bearer "
-                    "header. Tokens expire after 1 hour."
+                    "header. Tokens expire after 1 hour. All tool endpoints also "
+                    "accept HEAD to check the token and parameters without "
+                    "running the tool."
                 ),
                 "token_created_at": row.created_at,
                 "token_expires_at": row.expires_at_iso,

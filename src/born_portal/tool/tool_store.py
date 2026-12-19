@@ -17,7 +17,12 @@ from blacksheep.server.responses import json as json_response
 
 from born_portal.auth.guard import allow_anonymous
 from born_portal.errors import record_error
-from born_portal.tool.common import ToolAuthError, json_error, query_params
+from born_portal.tool.common import (
+    ToolAuthError,
+    head_aware,
+    json_error,
+    query_params,
+)
 
 # Query parameter aliases accepted for each stored field.
 _FIELD_ALIASES = {
@@ -74,7 +79,9 @@ def tool_spec(base: str) -> dict:
 
 def register_routes(app, authorize, event_info, revoke_token):
     @app.router.get("/tools/api/store")
+    @app.router.head("/tools/api/store")
     @allow_anonymous()
+    @head_aware
     async def tool_api_store(request: Request):
         try:
             row, _ = authorize(request, "store")
@@ -103,6 +110,9 @@ def register_routes(app, authorize, event_info, revoke_token):
         ticket_link = (fields.get("ticket_link") or "").strip()
         if ticket_link and not _is_http_url(ticket_link):
             return json_error("ticket_link must be an http or https URL.")
+
+        if request.method == "HEAD":
+            return json_response({})
 
         try:
             info = event_info.save(row.event_url, fields)

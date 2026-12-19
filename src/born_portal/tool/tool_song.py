@@ -9,6 +9,7 @@ from born_portal.auth.guard import allow_anonymous
 from born_portal.errors import record_error
 from born_portal.tool.common import (
     ToolAuthError,
+    head_aware,
     json_error,
     parse_positive_int,
     query_params,
@@ -36,7 +37,9 @@ def tool_spec(base: str) -> dict:
 
 def register_routes(app, authorize, persist_session):
     @app.router.get("/tools/api/song")
+    @app.router.head("/tools/api/song")
     @allow_anonymous()
+    @head_aware
     async def tool_api_song(request: Request):
         try:
             row, session = authorize(request, "general")
@@ -59,6 +62,9 @@ def register_routes(app, authorize, persist_session):
                 "Connect Spotify on /tools and create a new token.",
                 status=503,
             )
+
+        if request.method == "HEAD":
+            return json_response({})
 
         result: dict = {"query": query, "type": kind}
         try:

@@ -23,6 +23,7 @@ from born_portal.errors import record_error
 from born_portal.tool.common import (
     ToolAuthError,
     artist_names,
+    head_aware,
     json_error,
     parse_bool,
     parse_positive_int,
@@ -146,7 +147,9 @@ def tool_spec(base: str) -> dict:
 
 def register_routes(app, authorize, access_token, jobs, persist_session):
     @app.router.get("/tools/api/playlist")
+    @app.router.head("/tools/api/playlist")
     @allow_anonymous()
+    @head_aware
     async def tool_api_playlist(request: Request):
         try:
             row, session = authorize(request, "general")
@@ -219,6 +222,9 @@ def register_routes(app, authorize, access_token, jobs, persist_session):
                         e,
                         context={"tool": "playlist", "stage": "persist_session"},
                     )
+
+        if request.method == "HEAD":
+            return json_response({}, status=202)
 
         # Another identical request may have started the job while the token
         # was being fetched; start_or_get then returns that job instead.
