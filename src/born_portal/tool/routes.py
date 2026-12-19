@@ -159,7 +159,7 @@ def register_routes(app, engine, header, session_store):
             raise spotify.SpotifyError(f"Could not refresh Spotify login: {e}") from e
 
     @app.router.get("/tools")
-    @auth(roles=[VIEWER_ROLE])
+    @auth(roles=[ADMIN_ROLE])
     async def tool_page(request: Request):
         user = request.session.get("user") or ""
         flash = _take_flash(request.session)
@@ -221,7 +221,7 @@ def register_routes(app, engine, header, session_store):
         )
         base = BASE_URL.rstrip("/")
         tool_url = f"{base}/tools/api/store?token={token}"
-        docs_url = f"{base}/tools/view"
+        docs_url = f"{base}/tools/api"
         prompt = (
             f"can you find more info about link {' '.join(links)}, store "
             "location, ticket link, location, description using this tool: "
@@ -231,7 +231,7 @@ def register_routes(app, engine, header, session_store):
         return redirect(f"https://assistant.kagi.com/?q={quote(prompt)}")
 
     @app.router.get("/tools/view")
-    @auth(roles=[VIEWER_ROLE])
+    @auth(roles=[ADMIN_ROLE])
     async def tool_view(request: Request):
         return await render(
             "tool_view.html",
