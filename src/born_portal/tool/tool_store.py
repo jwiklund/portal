@@ -5,13 +5,15 @@ activated per event from the potential events page's More Info button, which
 creates a short-lived store-only session bound to the event's URL. The assistant
 then calls this endpoint with the event's details and the session token. The
 session is single use: the first successful call stores the info and revokes the
-token, so call it only once with all fields.
+token, so call it only once with all fields. A successful call redirects back to
+the potential events page.
 """
 
 from __future__ import annotations
 
 from blacksheep import Request
 from blacksheep.server.responses import json as json_response
+from blacksheep.server.responses import redirect
 
 from born_portal.auth.guard import allow_anonymous
 from born_portal.errors import record_error
@@ -47,7 +49,8 @@ def tool_spec(base: str) -> dict:
             "from the More Info button on the potential events page first. "
             "The session is single use: call this tool only once, with all the "
             "fields you want to store, because the token is revoked after the "
-            "first successful call. Sessions also expire after 1 hour."
+            "first successful call, which redirects to /upcoming/potential. "
+            "Sessions also expire after 1 hour."
         ),
         "params": {
             "store_location": "Store or box office location",
@@ -105,7 +108,7 @@ def register_routes(app, authorize, event_info, revoke_token):
             return json_response({})
 
         try:
-            info = event_info.save(row.event_url, fields)
+            event_info.save(row.event_url, fields)
         except Exception as e:  # noqa: BLE001
             await record_error(
                 request,
@@ -128,16 +131,4 @@ def register_routes(app, authorize, event_info, revoke_token):
                 },
             )
 
-        return json_response(
-            {
-                "status": "stored",
-                "event_url": row.event_url,
-                "info": {
-                    "location": info.location,
-                    "store_location": info.store_location,
-                    "ticket_link": info.ticket_link,
-                    "description": info.description,
-                },
-                "session_expires_at": row.expires_at_iso,
-            }
-        )
+        return redirect("/upcoming/potential")

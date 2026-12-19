@@ -214,7 +214,8 @@ def test_store_tool_rejects_non_http_ticket_links(tmp_path):
             f"/tools/api/store?token={token}&location=Venue"
             "&ticket_link=https://tickets.example.com/event"
         )
-        assert stored.status == 200
+        assert stored.status == 302
+        assert stored.headers.get_first(b"location") == b"/upcoming/potential"
         assert tokens.find_by_token(token) is None
         info = EventInfoStore(engine).get("https://event/a")
         assert info is not None
