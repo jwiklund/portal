@@ -228,6 +228,7 @@ def register_routes(app, engine, header, session_store):
                 f"""can you find more info about link {' '.join(links)},
                 show me what you find out and add a link to {tool_url}
                 with query parameters: location, ticket_link, location, description
+                as a clickable link
                 """
             )
         )
