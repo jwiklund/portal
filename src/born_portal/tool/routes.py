@@ -219,11 +219,14 @@ def register_routes(app, engine, header, session_store):
             session_store.read_session_id(request) or "",
             event_url,
         )
-        tool_url = f"{BASE_URL.rstrip('/')}/tools/api/store?token={token}"
+        base = BASE_URL.rstrip("/")
+        tool_url = f"{base}/tools/api/store?token={token}"
+        docs_url = f"{base}/tools/view"
         prompt = (
             f"can you find more info about link {' '.join(links)}, store "
             "location, ticket link, location, description using this tool: "
-            f"{tool_url} then show me everything you found (and mark the things saved)"
+            f"{tool_url} (tool documentation: {docs_url}) then show me "
+            "everything you found (and mark the things saved)"
         )
         return redirect(f"https://assistant.kagi.com/?q={quote(prompt)}")
 
