@@ -221,7 +221,7 @@ def register_routes(app, engine, header, session_store):
         )
         base = BASE_URL.rstrip("/")
         tool_url = f"{base}/tools/api/store?token={token}"
-        docs_url = f"{base}/tools/api"
+        docs_url = f"{base}/tools/api?token={token}"
         prompt = (
             f"can you find more info about link {' '.join(links)}, store "
             "location, ticket link, location, description using this tool: "
