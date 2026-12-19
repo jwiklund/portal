@@ -10,8 +10,6 @@ token, so call it only once with all fields.
 
 from __future__ import annotations
 
-from urllib.parse import urlsplit
-
 from blacksheep import Request
 from blacksheep.server.responses import json as json_response
 
@@ -20,6 +18,7 @@ from born_portal.errors import record_error
 from born_portal.tool.common import (
     ToolAuthError,
     head_aware,
+    is_http_url,
     json_error,
     query_params,
 )
@@ -31,15 +30,6 @@ _FIELD_ALIASES = {
     "ticket_link": ("ticket_link", "ticket_url", "ticket", "tickets"),
     "description": ("description",),
 }
-
-
-def _is_http_url(value: str) -> bool:
-    """Return whether ``value`` is an absolute http(s) URL with a host."""
-    try:
-        parts = urlsplit(value)
-    except ValueError:
-        return False
-    return parts.scheme.lower() in {"http", "https"} and bool(parts.netloc)
 
 
 def tool_spec(base: str) -> dict:
@@ -108,7 +98,7 @@ def register_routes(app, authorize, event_info, revoke_token):
             )
 
         ticket_link = (fields.get("ticket_link") or "").strip()
-        if ticket_link and not _is_http_url(ticket_link):
+        if ticket_link and not is_http_url(ticket_link):
             return json_error("ticket_link must be an http or https URL.")
 
         if request.method == "HEAD":

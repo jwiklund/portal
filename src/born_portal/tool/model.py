@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from datetime import UTC, datetime
 
-from sqlalchemy import JSON, Column, Engine, inspect, text
+from sqlalchemy import JSON, Column
 from sqlmodel import Field, SQLModel
 
 
@@ -67,28 +67,3 @@ class EventInfo(SQLModel, table=True):
     ticket_link: str = ""
     description: str = ""
     updated_at: str = Field(default_factory=now_iso)
-
-
-def migrate_tool_tokens(engine: Engine) -> None:
-    """Add the new columns to an existing original ``tool_tokens`` table."""
-    inspector = inspect(engine)
-    if not inspector.has_table("tool_tokens"):
-        return
-
-    columns = {column["name"] for column in inspector.get_columns("tool_tokens")}
-    with engine.begin() as conn:
-        if "caps" not in columns:
-            conn.execute(
-                text(
-                    "ALTER TABLE tool_tokens ADD COLUMN caps JSON NOT NULL "
-                    """DEFAULT '["general"]'"""
-                )
-            )
-        if "event_url" not in columns:
-            conn.execute(text("ALTER TABLE tool_tokens ADD COLUMN event_url VARCHAR"))
-            conn.execute(
-                text(
-                    "CREATE INDEX IF NOT EXISTS ix_tool_tokens_event_url "
-                    "ON tool_tokens (event_url)"
-                )
-            )

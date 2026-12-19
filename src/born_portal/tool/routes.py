@@ -26,12 +26,30 @@ from blacksheep.server.responses import redirect, text
 from born_portal.auth.guard import allow_anonymous, auth
 from born_portal.core import ADMIN_ROLE, BASE_URL, form_value, render
 from born_portal.tool import tool_playlist, tool_song, tool_store
-from born_portal.tool.common import ToolAuthError, head_aware, json_error
+from born_portal.tool.common import (
+    ToolAuthError,
+    head_aware,
+    is_http_url,
+    json_error,
+)
 from born_portal.tool.jobs import PlaylistJobs
 from born_portal.tool.store import EventInfoStore, ToolTokenStore
 from born_portal.utils import spotify
 
 _FLASH_KEY = "tool_token_flash"
+
+
+def _more_info_urls(event_url: str, links_value: str) -> tuple[str, list[str]] | None:
+    """Validate and normalize the URLs sent to the third-party assistant."""
+    event_url = event_url.strip()
+    if not event_url:
+        return None
+    links = [line.strip() for line in links_value.splitlines() if line.strip()]
+    if not links:
+        links = [event_url]
+    if not is_http_url(event_url) or not all(is_http_url(link) for link in links):
+        return None
+    return event_url, links
 
 
 def _tool_specs() -> list[dict]:
@@ -111,7 +129,7 @@ def register_routes(app, engine, header, session_store):
     async def _cancel_playlist_jobs():
         jobs.cancel_all()
 
-    header.register("/tools", "Tools", section="menu", order=70)
+    header.register("/tools", "Tools", section="menu", admin_only=True, order=70)
 
     def _authorize(request: Request, capability: str | None = None):
         token = _presented_token(request)
@@ -208,11 +226,12 @@ def register_routes(app, engine, header, session_store):
         form = await request.form()
         event_url = (form_value(form, "url") or "").strip()
         links_value = form_value(form, "links") or event_url
-        links = [line.strip() for line in links_value.splitlines() if line.strip()]
         if not event_url:
             return text("Missing event URL.", status=400)
-        if not links:
-            links = [event_url]
+        validated = _more_info_urls(event_url, links_value)
+        if validated is None:
+            return text("Event URL and links must be http or https URLs.", status=400)
+        event_url, links = validated
 
         user = request.session.get("user") or ""
         _, token = store.create_store(
@@ -222,15 +241,13 @@ def register_routes(app, engine, header, session_store):
         )
         base = BASE_URL.rstrip("/")
         tool_url = f"{base}/tools/api/store?token={token}"
-        docs_url = f"{base}/tools/api?token={token}"
-        prompt = (
-            textwrap.dedent(
-                f"""can you find more info about link {' '.join(links)},
+        prompt = textwrap.dedent(
+            f"""
+                can you find more info about link {' '.join(links)},
                 show me what you find out and add a link to {tool_url}
-                with query parameters: location, ticket_link, location, description
+                with query parameters: location, ticket_link, store_location, description
                 as a clickable link
                 """
-            )
         )
         return redirect(f"https://assistant.kagi.com/?q={quote(prompt)}")
 

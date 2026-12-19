@@ -36,6 +36,36 @@ def _is_upcoming(event_date: str | None, today: str) -> bool:
     return bool(event_date) and event_date >= today
 
 
+def _append_paragraph(description: str, text: str) -> str:
+    """Append ``text`` to ``description`` unless it is already present."""
+    if not text or text in description:
+        return description
+    return f"{description}\n\n{text}" if description else text
+
+
+def _apply_stored_info(event: UpcomingData, info) -> None:
+    """Fill gaps in scraped event data with info from the store tool.
+
+    Scraped values win: the stored location only fills a missing location, and
+    stored details are appended to the description rather than replacing it.
+    ``store_location`` is a box office/store address, not the event venue, so
+    it is added to the description rather than assigned to ``location``.
+    """
+    if info.location and not event.location:
+        event.location = info.location
+    if info.description:
+        event.description = _append_paragraph(event.description, info.description)
+    if info.store_location:
+        event.description = _append_paragraph(
+            event.description, f"Store location: {info.store_location}"
+        )
+    if info.ticket_link:
+        event.ticket = True
+        event.description = _append_paragraph(
+            event.description, f"Tickets: {info.ticket_link}"
+        )
+
+
 def register_routes(app, engine, header):
     store = upcoming.UpcomingStore(engine)
     event_info = EventInfoStore(engine)
@@ -182,19 +212,7 @@ def register_routes(app, engine, header):
 
         info = event_info.get(info_url) or event_info.get(url)
         if info is not None:
-            if info.location or info.store_location:
-                event.location = info.location or info.store_location
-            if info.description:
-                event.description = info.description
-            if info.ticket_link:
-                event.ticket = True
-                if info.ticket_link not in event.description:
-                    ticket_line = f"Tickets: {info.ticket_link}"
-                    event.description = (
-                        f"{event.description}\n\n{ticket_line}"
-                        if event.description
-                        else ticket_line
-                    )
+            _apply_stored_info(event, info)
 
         store.save(event)
         return redirect("/upcoming/potential")

@@ -89,7 +89,6 @@ engine = create_engine(
     },
 )
 SQLModel.metadata.create_all(engine)
-tool.migrate_tool_tokens(engine)
 
 
 @event.listens_for(engine, "connect")

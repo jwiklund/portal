@@ -43,13 +43,14 @@ src/born_portal/
     routes.py      # /sw.js service worker, /push/vapid, /push/subscribe, /push/unsubscribe
     sw.js          # Service worker: show push notifications, refresh open pages, handle clicks
   tool/            # Admin-issued tokens for unauthenticated JSON tool calls
-    model.py       # ToolToken (table: tool_tokens; token hashes + session id reference)
-    common.py      # Shared query parsing and JSON error helpers for tool endpoints
+    model.py       # ToolToken (table: tool_tokens; token hashes, caps JSON, event_url) + EventInfo (table: tool_event_info)
+    common.py      # Shared query parsing, http(s) URL validation, HEAD wrapper, JSON helpers
     jobs.py        # PlaylistJobs — in-memory background playlist jobs (idempotent per session/request)
-    store.py       # ToolTokenStore — create/rotate/disable per-user tokens (1-hour expiry)
-    tool_song.py   # GET /tools/api/song — Spotify song/artist search
-    tool_playlist.py # GET /tools/api/playlist — background Spotify playlist creation
-    routes.py      # /tools pages, token auth, /tools/api discovery, shared wiring
+    store.py       # ToolTokenStore (create/create_store/revoke/disable, 1-hour expiry) + EventInfoStore
+    tool_song.py   # GET/HEAD /tools/api/song — Spotify song/artist search (general capability)
+    tool_playlist.py # GET/HEAD /tools/api/playlist — background Spotify playlist creation (general capability)
+    tool_store.py  # GET/HEAD /tools/api/store — per-event info store tool (store capability, single use)
+    routes.py      # /tools pages, token auth/capability filtering, /tools/api discovery, /upcoming/potential/more-info activation, shared wiring
   utils/
     backup.py      # SQLite backup/restore helpers (used by the backup/restore CLI)
     parse_dates.py # Date parsing (Swedish/English/ISO): single dates and ranges
@@ -65,7 +66,7 @@ tests/             # pytest tests
 
 ### Infrastructure
 
-- **Database**: `portal.db` (SQLite, gitignored) — auto-created by the stores on first use. Its tables are `upcoming`, `past`, `past_artists`, `artists`, `sessions`, `error_log`, `notifications`, `push_subscriptions`, and `tool_tokens`.
+- **Database**: `portal.db` (SQLite, gitignored) — auto-created by the stores on first use. Its tables are `upcoming`, `past`, `past_artists`, `artists`, `sessions`, `error_log`, `notifications`, `push_subscriptions`, `tool_tokens`, and `tool_event_info`.
 - **Directories**: `shows/` (video source files), `shows_cache/` (converted mp4 streams), `podcasts/` (downloaded audio) — all gitignored via `.gitignore`.
 - **Config**: Env vars in `mise.local.toml` (copy from `mise.local.example`). Required: `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `SECRET_KEY`. Optional: `ADMIN_USERS`, `MODEL`, `OPENROUTER_API_KEY`, `OPENROUTER_API_BASE`, `BASE_URL`, `SHOWS_DIR`, `SHOWS_CACHE_DIR`, `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY`, `VAPID_SUBJECT`, `VAPID_KEY_FILE`, `KAGI_SESSION_TOKEN`.
 

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import functools
 import json
+from urllib.parse import urlsplit
 
 from blacksheep import Request, Response
 from blacksheep.server.responses import json as json_response
@@ -11,6 +12,15 @@ from blacksheep.server.responses import json as json_response
 
 class ToolAuthError(Exception):
     """A tool request did not present a valid access token."""
+
+
+def is_http_url(value: str) -> bool:
+    """Return whether ``value`` is an absolute http(s) URL with a host."""
+    try:
+        parts = urlsplit(value)
+    except ValueError:
+        return False
+    return parts.scheme.lower() in {"http", "https"} and bool(parts.netloc)
 
 
 def query_params(request: Request) -> dict:
