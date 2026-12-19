@@ -32,6 +32,7 @@ _PUBLIC_HANDLERS = {
     "tool_api_index",
     "tool_api_song",
     "tool_api_playlist",
+    "tool_api_store",
 }
 
 

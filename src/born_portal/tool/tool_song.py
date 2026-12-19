@@ -22,6 +22,7 @@ def tool_spec(base: str) -> dict:
         "name": "song",
         "method": "GET",
         "path": "/tools/api/song",
+        "capability": "general",
         "description": (
             "Search Spotify for songs and/or artists. ``type`` is "
             "``artist``, ``track`` or ``both`` (the default)."
@@ -38,7 +39,7 @@ def register_routes(app, authorize, persist_session):
     @allow_anonymous()
     async def tool_api_song(request: Request):
         try:
-            row, session = authorize(request)
+            row, session = authorize(request, "general")
         except ToolAuthError as e:
             return json_error(str(e), status=401)
 

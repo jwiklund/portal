@@ -16,18 +16,18 @@ pages, and the shared helpers those modules need.
 
 from __future__ import annotations
 
-from urllib.parse import urlsplit
+from urllib.parse import quote, urlsplit
 
 from blacksheep import Request
 from blacksheep.server.responses import json as json_response
 from blacksheep.server.responses import redirect, text
 
 from born_portal.auth.guard import allow_anonymous, auth
-from born_portal.core import ADMIN_ROLE, BASE_URL, VIEWER_ROLE, render
-from born_portal.tool import tool_playlist, tool_song
+from born_portal.core import ADMIN_ROLE, BASE_URL, VIEWER_ROLE, form_value, render
+from born_portal.tool import tool_playlist, tool_song, tool_store
 from born_portal.tool.common import ToolAuthError, json_error
 from born_portal.tool.jobs import PlaylistJobs
-from born_portal.tool.store import ToolTokenStore
+from born_portal.tool.store import EventInfoStore, ToolTokenStore
 from born_portal.utils import spotify
 
 _FLASH_KEY = "tool_token_flash"
@@ -40,6 +40,7 @@ def _tool_specs() -> list[dict]:
             "name": "view",
             "method": "GET",
             "path": "/tools/api",
+            "capability": None,
             "description": (
                 "List the available tools. Useful as a discovery request before "
                 "calling anything else."
@@ -49,6 +50,7 @@ def _tool_specs() -> list[dict]:
         },
         tool_song.tool_spec(base),
         tool_playlist.tool_spec(base),
+        tool_store.tool_spec(base),
     ]
 
 
@@ -101,6 +103,7 @@ def _is_same_origin(request: Request) -> bool:
 
 def register_routes(app, engine, header, session_store):
     store = ToolTokenStore(engine)
+    event_info = EventInfoStore(engine)
     jobs = PlaylistJobs()
 
     @app.on_stop
@@ -109,7 +112,7 @@ def register_routes(app, engine, header, session_store):
 
     header.register("/tools", "Tools", section="menu", order=70)
 
-    def _authorize(request: Request):
+    def _authorize(request: Request, capability: str | None = None):
         token = _presented_token(request)
         if not token:
             raise ToolAuthError(
@@ -118,6 +121,10 @@ def register_routes(app, engine, header, session_store):
         row = store.find_by_token(token)
         if row is None:
             raise ToolAuthError("Invalid or disabled token.")
+        if capability is not None and capability not in row.capabilities:
+            raise ToolAuthError(
+                f"This token does not grant the '{capability}' capability."
+            )
 
         # The token only references the admin's session. When that session
         # expires or is logged out, the token stops working too; nothing is
@@ -133,6 +140,13 @@ def register_routes(app, engine, header, session_store):
                 "/tools."
             )
         return row, session
+
+    def _tool_specs_for(capabilities: list[str]) -> list[dict]:
+        return [
+            spec
+            for spec in _tool_specs()
+            if spec.get("capability") is None or spec.get("capability") in capabilities
+        ]
 
     def _persist_session(row, session) -> None:
         if session.modified:
@@ -183,6 +197,36 @@ def register_routes(app, engine, header, session_store):
         store.disable(user)
         return redirect("/tools")
 
+    @app.router.post("/upcoming/potential/more-info")
+    @auth(roles=[ADMIN_ROLE])
+    async def upcoming_potential_more_info(request: Request):
+        """Activate a per-event store tool session and send the user to Kagi."""
+        if not _is_same_origin(request):
+            return text("Cross-origin request rejected.", status=403)
+
+        form = await request.form()
+        event_url = (form_value(form, "url") or "").strip()
+        links_value = form_value(form, "links") or event_url
+        links = [line.strip() for line in links_value.splitlines() if line.strip()]
+        if not event_url:
+            return text("Missing event URL.", status=400)
+        if not links:
+            links = [event_url]
+
+        user = request.session.get("user") or ""
+        _, token = store.create_store(
+            user,
+            session_store.read_session_id(request) or "",
+            event_url,
+        )
+        tool_url = f"{BASE_URL.rstrip('/')}/tools/api/store?token={token}"
+        prompt = (
+            f"can you find more info about link {' '.join(links)}, store "
+            "location, ticket link, location, description using this tool: "
+            f"{tool_url} then show me everything you found (and mark the things saved)"
+        )
+        return redirect(f"https://assistant.kagi.com/?q={quote(prompt)}")
+
     @app.router.get("/tools/view")
     @auth(roles=[VIEWER_ROLE])
     async def tool_view(request: Request):
@@ -209,6 +253,7 @@ def register_routes(app, engine, header, session_store):
                 ),
                 "token_created_at": row.created_at,
                 "token_expires_at": row.expires_at_iso,
+                "capabilities": sorted(row.capabilities),
                 "tools": [
                     {
                         "name": tool["name"],
@@ -217,7 +262,7 @@ def register_routes(app, engine, header, session_store):
                         "description": tool["description"],
                         "params": tool["params"],
                     }
-                    for tool in _tool_specs()
+                    for tool in _tool_specs_for(row.capabilities)
                 ],
             }
         )
@@ -226,6 +271,7 @@ def register_routes(app, engine, header, session_store):
     tool_playlist.register_routes(
         app, _authorize, _access_token, jobs, _persist_session
     )
+    tool_store.register_routes(app, _authorize, event_info, store.revoke)
 
 
 def _flash(session, *, api_url=None, error=None) -> None:

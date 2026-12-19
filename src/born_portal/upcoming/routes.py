@@ -1,5 +1,4 @@
 from datetime import UTC, datetime
-from urllib.parse import quote
 
 from blacksheep import Request
 from blacksheep.server.responses import redirect
@@ -8,6 +7,7 @@ from born_portal import upcoming
 from born_portal.auth.guard import auth
 from born_portal.core import ADMIN_ROLE, VIEWER_ROLE, form_value, render
 from born_portal.errors import record_error
+from born_portal.tool.store import EventInfoStore
 from born_portal.upcoming import potential
 from born_portal.upcoming.model import UpcomingData
 from born_portal.utils.parse_dates import upcoming_weekend
@@ -38,6 +38,7 @@ def _is_upcoming(event_date: str | None, today: str) -> bool:
 
 def register_routes(app, engine, header):
     store = upcoming.UpcomingStore(engine)
+    event_info = EventInfoStore(engine)
     header.register("/upcoming", "Upcoming", viewer_path="/upcoming/view", order=10)
 
     @app.router.get("/upcoming")
@@ -131,30 +132,25 @@ def register_routes(app, engine, header):
                 "date_end": end_date,
             }
 
-        def more_info_url(cluster: potential.EventCluster) -> str:
-            links = [
-                source_event.event.url
-                for source_event in [cluster.primary, *cluster.alternatives]
-            ]
-            query = f"can you find more info about link {' '.join(links)}"
-            return f"https://assistant.kagi.com/?q={quote(query)}"
-
-        clusters = [
-            {
-                "primary": render_source_event(cluster.primary, cluster.date),
-                "alternatives": [
-                    render_source_event(alternative)
-                    for alternative in cluster.alternatives
-                ],
-                "imported": any(
-                    source_event.event.url in existing
-                    for source_event in [cluster.primary, *cluster.alternatives]
-                ),
-                "more_info_url": more_info_url(cluster),
-            }
-            for cluster in potential.cluster_results(results)
-            if _is_upcoming(cluster.date, today)
-        ]
+        clusters = []
+        for cluster in potential.cluster_results(results):
+            if not _is_upcoming(cluster.date, today):
+                continue
+            members = [cluster.primary, *cluster.alternatives]
+            links = [source_event.event.url for source_event in members]
+            info = event_info.find_any(links)
+            clusters.append(
+                {
+                    "primary": render_source_event(cluster.primary, cluster.date),
+                    "alternatives": [
+                        render_source_event(alternative)
+                        for alternative in cluster.alternatives
+                    ],
+                    "imported": any(link in existing for link in links),
+                    "links": links,
+                    "info": info,
+                }
+            )
 
         return await render(
             "upcoming_potential.html",
@@ -173,6 +169,7 @@ def register_routes(app, engine, header):
         form = await request.form()
         source_key = form_value(form, "source") or ""
         url = form_value(form, "url") or ""
+        info_url = (form_value(form, "info_url") or url).strip()
 
         start, end = upcoming_weekend()
         event = await potential.find_event(source_key, url, start, end)
@@ -182,6 +179,22 @@ def register_routes(app, engine, header):
                 request,
                 message="Event is no longer available from the source.",
             )
+
+        info = event_info.get(info_url) or event_info.get(url)
+        if info is not None:
+            if info.location or info.store_location:
+                event.location = info.location or info.store_location
+            if info.description:
+                event.description = info.description
+            if info.ticket_link:
+                event.ticket = True
+                if info.ticket_link not in event.description:
+                    ticket_line = f"Tickets: {info.ticket_link}"
+                    event.description = (
+                        f"{event.description}\n\n{ticket_line}"
+                        if event.description
+                        else ticket_line
+                    )
 
         store.save(event)
         return redirect("/upcoming/potential")

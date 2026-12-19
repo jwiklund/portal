@@ -72,6 +72,17 @@
   .merge-meta { color: var(--text-faint); font-size: 0.8rem; }
   .merge-item .btn { padding: 0.25rem 0.6rem; font-size: 0.8rem; }
   .event-actions { display: flex; flex-direction: column; align-items: flex-start; gap: 0.4rem; }
+  .event-stored-info {
+    margin-top: 0.4rem;
+    padding: 0.4rem 0.55rem;
+    background: var(--surface-3);
+    border-radius: 5px;
+    font-size: 0.85rem;
+    color: var(--text-soft);
+  }
+  .event-stored-info div { margin: 0.15rem 0; }
+  .event-stored-info a { color: var(--text-link); }
+  .event-stored-info .stored-description { white-space: pre-wrap; }
 {% endblock %}
 
 {% block content %}
@@ -125,6 +136,17 @@
               {% if cluster.primary.event.location %} • {{ cluster.primary.event.location }}{% endif %}
             </div>
 
+            {% if cluster.info %}
+              <div class="event-stored-info">
+                {% if cluster.info.location %}<div><strong>Location:</strong> {{ cluster.info.location }}</div>{% endif %}
+                {% if cluster.info.store_location %}<div><strong>Store location:</strong> {{ cluster.info.store_location }}</div>{% endif %}
+                {% if cluster.info.ticket_link %}
+                  <div><strong>Tickets:</strong> <a href="{{ cluster.info.ticket_link }}" target="_blank" rel="noopener">{{ cluster.info.ticket_link }}</a></div>
+                {% endif %}
+                {% if cluster.info.description %}<div class="stored-description"><strong>Description:</strong> {{ cluster.info.description }}</div>{% endif %}
+              </div>
+            {% endif %}
+
             {% if cluster.alternatives %}
               <details class="merge-options">
                 <summary>Also found in {{ cluster.alternatives | length }} other source{{ '' if cluster.alternatives | length == 1 else 's' }} — merge options</summary>
@@ -140,6 +162,7 @@
                         <form method="POST" action="/upcoming/potential/import">
                           <input type="hidden" name="source" value="{{ alternative.source.key }}">
                           <input type="hidden" name="url" value="{{ alternative.event.url }}">
+                          <input type="hidden" name="info_url" value="{{ cluster.primary.event.url }}">
                           <button type="submit" class="btn btn-sm">Import</button>
                         </form>
                       {% endif %}
@@ -157,10 +180,15 @@
               <form method="POST" action="/upcoming/potential/import">
                 <input type="hidden" name="source" value="{{ cluster.primary.source.key }}">
                 <input type="hidden" name="url" value="{{ cluster.primary.event.url }}">
+                <input type="hidden" name="info_url" value="{{ cluster.primary.event.url }}">
                 <button type="submit" class="btn btn-sm">Import</button>
               </form>
             {% endif %}
-            <a href="{{ cluster.more_info_url }}" target="_blank" rel="noopener" class="btn btn-secondary btn-sm">More Info</a>
+            <form method="POST" action="/upcoming/potential/more-info">
+              <input type="hidden" name="url" value="{{ cluster.primary.event.url }}">
+              <input type="hidden" name="links" value="{{ cluster.links | join('\n') }}">
+              <button type="submit" class="btn btn-secondary btn-sm">More Info</button>
+            </form>
           </div>
         </li>
       {% endfor %}

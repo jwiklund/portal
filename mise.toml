@@ -17,3 +17,6 @@ run = "black src && ruff check --fix src"
 
 [tasks.portal]
 run = "uv run python -m born_portal.main"
+
+[tasks.check]
+run = "uv run pytest && uv run pyright"

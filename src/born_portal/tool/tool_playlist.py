@@ -109,6 +109,7 @@ def tool_spec(base: str) -> dict:
         "name": "playlist",
         "method": "GET",
         "path": "/tools/api/playlist",
+        "capability": "general",
         "description": (
             "Create a Spotify playlist from artist names, using their top "
             "tracks. Artist names are deduplicated (case-insensitively) and "
@@ -148,7 +149,7 @@ def register_routes(app, authorize, access_token, jobs, persist_session):
     @allow_anonymous()
     async def tool_api_playlist(request: Request):
         try:
-            row, session = authorize(request)
+            row, session = authorize(request, "general")
         except ToolAuthError as e:
             return json_error(str(e), status=401)
 
