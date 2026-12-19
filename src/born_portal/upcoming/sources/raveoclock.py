@@ -23,7 +23,7 @@ from __future__ import annotations
 import html
 import re
 from datetime import UTC, datetime
-from urllib.parse import urlparse
+from urllib.parse import quote, urlparse
 from zoneinfo import ZoneInfo
 
 import httpx2
@@ -38,7 +38,7 @@ _ICAL_URL = (
     "34360595c3674b6bbca61d88c826ddde8634a5ad81eb30e24d689218df20cf7c"
     "%40group.calendar.google.com/public/basic.ics"
 )
-_BASE_URL = "https://raveoclock.se/"
+_CALENDAR_URL = "https://raveoclock.se/calendar"
 _STOCKHOLM_TZ = ZoneInfo("Europe/Stockholm")
 
 _HEADERS = {
@@ -91,6 +91,16 @@ def _listing_url(description: str) -> str | None:
             continue
         return url
     return None
+
+
+def _event_url(uid: str) -> str:
+    """Build the raveoclock.se calendar link for an event UID.
+
+    Google Calendar UIDs look like ``<event-id>@google.com``; the site uses
+    the local part as its ``event`` query parameter.
+    """
+    event_id = uid.split("@", 1)[0]
+    return f"{_CALENDAR_URL}?event={quote(event_id, safe='')}"
 
 
 def _unescape(value: str) -> str:
@@ -211,7 +221,7 @@ def parse_ical(text: str, start: str, end: str) -> list[UpcomingData]:
         uid = _unescape(props.get("UID", ({}, ""))[1]).strip()
         summary = props.get("SUMMARY", ({}, ""))[1]
         description = props.get("DESCRIPTION", ({}, ""))[1]
-        fallback_url = f"{_BASE_URL}#{uid}"
+        fallback_url = _event_url(uid)
 
         events.append(
             UpcomingData(

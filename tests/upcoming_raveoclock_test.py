@@ -34,7 +34,7 @@ def test_parse_ical_filters_and_maps():
 
     assert len(events) == 1
     event = events[0]
-    assert event.url == "https://raveoclock.se/#inrange@google.com"
+    assert event.url == "https://raveoclock.se/calendar?event=inrange"
     assert event.name == (
         "Test Party, Part One — a very long title that gets folded here"
     )
@@ -49,7 +49,9 @@ def test_parse_ical_filters_and_maps():
 def test_parse_ical_excludes_out_of_range():
     events = parse_ical(ICS, "2026-10-30", "2026-11-01")
 
-    assert [e.url for e in events] == ["https://raveoclock.se/#outofrange@google.com"]
+    assert [e.url for e in events] == [
+        "https://raveoclock.se/calendar?event=outofrange"
+    ]
 
 
 def test_parse_ical_handles_date_only_event():
@@ -102,7 +104,7 @@ END:VCALENDAR
     events = parse_ical(ics, "2026-11-07", "2026-11-08")
 
     assert len(events) == 1
-    assert events[0].url == "https://raveoclock.se/#social@google.com"
+    assert events[0].url == "https://raveoclock.se/calendar?event=social"
 
 
 if __name__ == "__main__":
