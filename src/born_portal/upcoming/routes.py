@@ -1,11 +1,10 @@
 from datetime import UTC, datetime
 
-from blacksheep import Request
-from blacksheep.server.responses import redirect
+from fastapi import Request
 
 from born_portal import upcoming
 from born_portal.auth.guard import auth
-from born_portal.core import ADMIN_ROLE, VIEWER_ROLE, form_value, render
+from born_portal.core import ADMIN_ROLE, VIEWER_ROLE, form_value, redirect, render
 from born_portal.errors import record_error
 from born_portal.tool.store import EventInfoStore
 from born_portal.upcoming import potential
@@ -70,7 +69,7 @@ def register_routes(app, engine, header):
     event_info = EventInfoStore(engine)
     header.register("/upcoming", "Upcoming", viewer_path="/upcoming/view", order=10)
 
-    @app.router.get("/upcoming")
+    @app.get("/upcoming")
     @auth(roles=[ADMIN_ROLE])
     async def upcoming_list(request: Request, sort_by: str | None = None):
         all_upcoming = store.list_all()
@@ -98,12 +97,17 @@ def register_routes(app, engine, header):
             sort_by=sort_by,
         )
 
-    @app.router.get("/upcoming/import")
+    @app.get("/upcoming/view")
+    @auth(roles=[VIEWER_ROLE])
+    async def view_upcoming_list(request: Request, sort_by: str | None = None):
+        return await upcoming_list(request, sort_by)
+
+    @app.get("/upcoming/import")
     @auth(roles=[ADMIN_ROLE])
     async def upcoming_import(request: Request):
         return await render("upcoming_import.html", request)
 
-    @app.router.post("/upcoming/import")
+    @app.post("/upcoming/import")
     @auth(roles=[ADMIN_ROLE])
     async def upcoming_import_post(request: Request):
         form = await request.form()
@@ -138,11 +142,10 @@ def register_routes(app, engine, header):
             from_import=True,
         )
 
-    @app.router.get("/upcoming/potential")
+    @app.get("/upcoming/potential")
     @auth(roles=[ADMIN_ROLE])
     async def upcoming_potential(request: Request):
-        params = dict(request.query)
-        refresh = params.get("refresh", [None])[0] == "1"
+        refresh = request.query_params.get("refresh") == "1"
 
         start, end = upcoming_weekend()
         results = await potential.all_potential(start, end, refresh=refresh)
@@ -192,7 +195,7 @@ def register_routes(app, engine, header):
             weekend_end=end,
         )
 
-    @app.router.post("/upcoming/potential/import")
+    @app.post("/upcoming/potential/import")
     @auth(roles=[ADMIN_ROLE])
     async def upcoming_potential_import(request: Request):
         form = await request.form()
@@ -216,7 +219,7 @@ def register_routes(app, engine, header):
         store.save(event)
         return redirect("/upcoming/potential")
 
-    @app.router.get("/upcoming/{upcoming_id}")
+    @app.get("/upcoming/{upcoming_id}")
     @auth(roles=[ADMIN_ROLE])
     async def upcoming_detail(request: Request, upcoming_id: int):
         upcoming_data = store.get_by_id(upcoming_id)
@@ -231,7 +234,7 @@ def register_routes(app, engine, header):
             upcoming=upcoming_data,
         )
 
-    @app.router.get("/upcoming/edit/{upcoming_id}")
+    @app.get("/upcoming/edit/{upcoming_id}")
     @auth(roles=[ADMIN_ROLE])
     async def upcoming_edit(request: Request, upcoming_id: int):
         upcoming_data = store.get_by_id(upcoming_id)
@@ -244,7 +247,7 @@ def register_routes(app, engine, header):
             "upcoming_edit.html", request, upcoming=upcoming_data, from_import=False
         )
 
-    @app.router.post("/upcoming/save")
+    @app.post("/upcoming/save")
     @auth(roles=[ADMIN_ROLE])
     async def upcoming_save(request: Request):
         form = await request.form()
@@ -284,7 +287,7 @@ def register_routes(app, engine, header):
 
         return redirect(f"/upcoming/{saved_id}")
 
-    @app.router.post("/upcoming/delete")
+    @app.post("/upcoming/delete")
     @auth(roles=[ADMIN_ROLE])
     async def upcoming_delete(request: Request):
         form = await request.form()
@@ -302,12 +305,7 @@ def register_routes(app, engine, header):
 
         return redirect("/upcoming")
 
-    @app.router.get("/upcoming/{upcoming_id}/view")
+    @app.get("/upcoming/{upcoming_id}/view")
     @auth(roles=[VIEWER_ROLE])
     async def view_upcoming_detail(request: Request, upcoming_id: int):
         return await upcoming_detail(request, upcoming_id)
-
-    @app.router.get("/upcoming/view")
-    @auth(roles=[VIEWER_ROLE])
-    async def view_upcoming_list(request: Request, sort_by: str | None = None):
-        return await upcoming_list(request, sort_by)

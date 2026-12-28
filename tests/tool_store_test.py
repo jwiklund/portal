@@ -1,14 +1,10 @@
 """Tests for tool access tokens (hashing, rotation, expiry and isolation)."""
 
 import asyncio
-import json
 import time
 
-from blacksheep import Application
-from blacksheep.server.routing import Router
-from blacksheep.sessions import Session as BSession
-from blacksheep.testing import TestClient
-from sqlalchemy import inspect, text
+import httpx2
+from fastapi import FastAPI
 from sqlmodel import Session, SQLModel, create_engine, select
 
 from born_portal import tool
@@ -19,6 +15,7 @@ from born_portal.tool.store import (
     ToolTokenStore,
 )
 from born_portal.utils.headers import HeaderProvider
+from born_portal.utils.sessions import Session as PortalSession
 
 
 def _make_store(tmp_path):
@@ -174,7 +171,7 @@ def test_capabilities_are_stored_on_the_token(tmp_path):
 def test_store_tool_rejects_non_http_ticket_links(tmp_path):
     class _FakeSessions:
         def load_by_id(self, session_id):
-            return BSession({}) if session_id else None
+            return PortalSession({}) if session_id else None
 
         def save_by_id(self, session_id, session):
             pass
@@ -187,39 +184,40 @@ def test_store_tool_rejects_non_http_ticket_links(tmp_path):
     tokens = ToolTokenStore(engine)
     _, token = tokens.create_store("me@example.com", "sid", "https://event/a")
 
-    app = Application(router=Router())
+    app = FastAPI()
     tool.register_routes(app, engine, HeaderProvider(), _FakeSessions())
 
     async def main():
-        await app.start()
-        client = TestClient(app)
+        transport = httpx2.ASGITransport(app=app)
+        async with httpx2.AsyncClient(
+            transport=transport, base_url="http://testserver", follow_redirects=False
+        ) as client:
+            rejected = await client.head(
+                f"/tools/api/store?token={token}&ticket_link=javascript:alert(1)"
+            )
+            assert rejected.status_code == 400
+            assert rejected.text == ""
 
-        rejected = await client.head(
-            f"/tools/api/store?token={token}&ticket_link=javascript:alert(1)"
-        )
-        assert rejected.status == 400
-        assert await rejected.text() == ""
+            checked = await client.head(
+                f"/tools/api/store?token={token}&location=Venue"
+                "&ticket_link=https://tickets.example.com/event"
+            )
+            assert checked.status_code == 200
+            assert checked.text == ""
+            # HEAD must not consume the single-use session or store anything.
+            assert tokens.find_by_token(token) is not None
+            assert EventInfoStore(engine).get("https://event/a") is None
 
-        checked = await client.head(
-            f"/tools/api/store?token={token}&location=Venue"
-            "&ticket_link=https://tickets.example.com/event"
-        )
-        assert checked.status == 200
-        assert await checked.text() == ""
-        # HEAD must not consume the single-use session or store anything.
-        assert tokens.find_by_token(token) is not None
-        assert EventInfoStore(engine).get("https://event/a") is None
-
-        stored = await client.get(
-            f"/tools/api/store?token={token}&location=Venue"
-            "&ticket_link=https://tickets.example.com/event"
-        )
-        assert stored.status == 302
-        assert stored.headers.get_first(b"location") == b"/upcoming/potential"
-        assert tokens.find_by_token(token) is None
-        info = EventInfoStore(engine).get("https://event/a")
-        assert info is not None
-        assert info.ticket_link == "https://tickets.example.com/event"
+            stored = await client.get(
+                f"/tools/api/store?token={token}&location=Venue"
+                "&ticket_link=https://tickets.example.com/event"
+            )
+            assert stored.status_code == 302
+            assert stored.headers["location"] == "/upcoming/potential"
+            assert tokens.find_by_token(token) is None
+            info = EventInfoStore(engine).get("https://event/a")
+            assert info is not None
+            assert info.ticket_link == "https://tickets.example.com/event"
 
     asyncio.run(main())
 

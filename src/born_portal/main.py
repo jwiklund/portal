@@ -3,10 +3,13 @@ import asyncio
 import json
 import logging
 import sys
+from contextlib import asynccontextmanager
 
-from blacksheep import Application, Request
+from fastapi import FastAPI
 from sqlalchemy import event
 from sqlmodel import SQLModel, create_engine
+from starlette.datastructures import MutableHeaders
+from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from born_portal import (
     auth,
@@ -25,14 +28,28 @@ from born_portal import (
 from born_portal.auth import configure as configure_auth
 from born_portal.core import DB_URL, ENV, SECRET_KEY
 from born_portal.utils import backup, headers, search, spotify
-from born_portal.utils.sessions import SqliteSessionStore
+from born_portal.utils.sessions import SqliteSessionMiddleware, SqliteSessionStore
 
 logging.basicConfig(
     level=logging.INFO,
     format="%(levelname)s: %(message)s",
 )
 
-app = Application()
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    yield
+    for hook in getattr(app.state, "shutdown_hooks", ()):
+        hook()
+
+
+app = FastAPI(
+    docs_url=None,
+    redoc_url=None,
+    openapi_url=None,
+    lifespan=lifespan,
+)
+app.state.shutdown_hooks = []
 
 
 async def report_header_error(request, exc, link):
@@ -69,16 +86,40 @@ _SECURITY_HEADERS = {
 }
 
 
-async def security_headers_middleware(request: Request, handler):
-    response = await handler(request)
-    for name, value in _SECURITY_HEADERS.items():
-        response.set_header(name.encode(), value.encode())
-    return response
+class SecurityHeadersMiddleware:
+    """ASGI middleware that adds security headers to every HTTP response."""
+
+    def __init__(self, app: ASGIApp, headers: dict[str, str]) -> None:
+        self.app = app
+        self._headers = headers
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+
+        async def send_wrapper(message: Message) -> None:
+            if message["type"] == "http.response.start":
+                resp_headers = MutableHeaders(scope=message)
+                for name, value in self._headers.items():
+                    resp_headers[name] = value
+            await send(message)
+
+        await self.app(scope, receive, send_wrapper)
 
 
-async def header_provider_middleware(request: Request, handler):
-    request.header_provider = header  # type: ignore[attr-defined]
-    return await handler(request)
+class HeaderProviderMiddleware:
+    """ASGI middleware that attaches the shared HeaderProvider to request.state."""
+
+    def __init__(self, app: ASGIApp, provider: headers.HeaderProvider) -> None:
+        self.app = app
+        self.provider = provider
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] == "http":
+            state = scope.setdefault("state", {})
+            state["header_provider"] = self.provider
+        await self.app(scope, receive, send)
 
 
 engine = create_engine(
@@ -131,9 +172,11 @@ session_store = SqliteSessionStore(
     session_max_age=_SESSION_MAX_AGE,
     secure=ENV != "development",
 )
-app.use_sessions(session_store)
-app.middlewares.append(security_headers_middleware)
-app.middlewares.append(header_provider_middleware)
+# Starlette wraps middlewares so the last added is outermost.
+app.state.security_headers = _SECURITY_HEADERS
+app.add_middleware(SqliteSessionMiddleware, store=session_store)
+app.add_middleware(HeaderProviderMiddleware, provider=header)
+app.add_middleware(SecurityHeadersMiddleware, headers=_SECURITY_HEADERS)
 configure_auth(app)
 
 auth.register_routes(app)

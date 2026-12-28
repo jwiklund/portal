@@ -248,8 +248,7 @@ def test_notifications_page_reloads_on_push():
             user=None,
         )
     )
-    assert response.content is not None
-    body = response.content.body.decode()
+    body = bytes(response.body).decode()
 
     # The page listens for the service worker's push message and reloads.
     assert "portal-push" in body

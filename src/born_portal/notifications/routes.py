@@ -5,13 +5,12 @@ from __future__ import annotations
 import html
 import re
 
-from blacksheep import Request
-from blacksheep.server.responses import json as json_response
-from blacksheep.server.responses import redirect
+from fastapi import Request
+from fastapi.responses import JSONResponse
 
 from born_portal import push
 from born_portal.auth.guard import auth
-from born_portal.core import ADMIN_ROLE, form_value, jinja, render
+from born_portal.core import ADMIN_ROLE, form_value, jinja, redirect, render
 from born_portal.errors import record_error
 from born_portal.notifications.model import Notification
 from born_portal.notifications.store import NotificationStore
@@ -86,7 +85,7 @@ def register_routes(app, engine, header):
     )
     jinja.filters["linkify"] = linkify
 
-    @app.router.get("/notifications")
+    @app.get("/notifications")
     @auth(roles=[ADMIN_ROLE])
     async def notifications_list(request: Request):
         notifications = store.list_all()
@@ -109,12 +108,12 @@ def register_routes(app, engine, header):
             push_configured=push.vapid_configured(),
         )
 
-    @app.router.get("/notifications/new")
+    @app.get("/notifications/new")
     @auth(roles=[ADMIN_ROLE])
     async def notifications_new(request: Request):
         return await render("notifications_new.html", request)
 
-    @app.router.post("/notifications/add")
+    @app.post("/notifications/add")
     @auth(roles=[ADMIN_ROLE])
     async def notifications_add(request: Request):
         form = await request.form()
@@ -129,7 +128,7 @@ def register_routes(app, engine, header):
 
         return redirect("/notifications")
 
-    @app.router.post("/notifications/read")
+    @app.post("/notifications/read")
     @auth(roles=[ADMIN_ROLE])
     async def notifications_read(request: Request):
         form = await request.form()
@@ -141,7 +140,7 @@ def register_routes(app, engine, header):
 
         return redirect("/notifications")
 
-    @app.router.post("/notifications/delete")
+    @app.post("/notifications/delete")
     @auth(roles=[ADMIN_ROLE])
     async def notifications_delete(request: Request):
         form = await request.form()
@@ -152,7 +151,7 @@ def register_routes(app, engine, header):
 
         return redirect("/notifications")
 
-    @app.router.post("/notifications/api")
+    @app.post("/notifications/api")
     @auth(roles=[ADMIN_ROLE])
     async def notifications_api_add(request: Request):
         """Add a notification from JSON: ``{"title", "text", "date"?}``.
@@ -166,7 +165,7 @@ def register_routes(app, engine, header):
             data = None
 
         if not isinstance(data, dict):
-            return json_response({"error": "Expected a JSON object"}, status=400)
+            return JSONResponse({"error": "Expected a JSON object"}, status_code=400)
 
         title = str(data.get("title") or "").strip()
         text = str(data.get("text") or "")
@@ -174,19 +173,21 @@ def register_routes(app, engine, header):
         date = str(raw_date).strip() if raw_date else None
 
         if not title:
-            return json_response({"error": "title is required"}, status=400)
+            return JSONResponse({"error": "title is required"}, status_code=400)
 
         try:
             notification_id, created = store.add_if_new(title, text, date)
             notification = store.get_by_id(notification_id)
         except Exception as e:  # noqa: BLE001
             await record_error(request, e, context={"title": title})
-            return json_response({"error": "Could not store notification"}, status=500)
+            return JSONResponse(
+                {"error": "Could not store notification"}, status_code=500
+            )
 
         assert notification is not None
         if created:
             _push(notification)
-        return json_response(
+        return JSONResponse(
             {"created": created, "notification": _serialize(notification)},
-            status=201 if created else 200,
+            status_code=201 if created else 200,
         )

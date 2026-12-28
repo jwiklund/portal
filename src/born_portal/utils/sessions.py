@@ -10,23 +10,73 @@ reveals nothing but a random identifier.
 
 :class:`SessionModel` contains the database access shared by the normal request
 path and token-based access. :class:`SqliteSessionStore` adds the request,
-signing and cookie behavior on top of it.
+signing and cookie behavior on top of it. :class:`SqliteSessionMiddleware`
+wires the store into FastAPI/Starlette as an ASGI middleware.
 """
 
 from __future__ import annotations
 
+import json
 import secrets
 import time
+from typing import Any
 
-from blacksheep.cookies import Cookie, CookieSameSiteMode
-from blacksheep.messages import Request, Response
-from blacksheep.sessions import Session, SessionStore
-from blacksheep.sessions.json import JSONSerializer
 from itsdangerous import BadSignature, SignatureExpired, URLSafeTimedSerializer
 from sqlmodel import Field, SQLModel, select
 from sqlmodel import Session as DbSession
+from starlette.datastructures import MutableHeaders
+from starlette.requests import Request
+from starlette.responses import Response
+from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
-__all__ = ["SessionModel", "SessionRecord", "SqliteSessionStore"]
+__all__ = [
+    "Session",
+    "SessionModel",
+    "SessionRecord",
+    "SqliteSessionMiddleware",
+    "SqliteSessionStore",
+]
+
+
+class Session(dict):
+    """Dict-like session container that tracks whether it has been modified."""
+
+    def __init__(self, values: dict[str, Any] | None = None) -> None:
+        super().__init__(values or {})
+        self.modified = False
+
+    def __setitem__(self, key: Any, value: Any) -> None:
+        super().__setitem__(key, value)
+        self.modified = True
+
+    def __delitem__(self, key: Any) -> None:
+        super().__delitem__(key)
+        self.modified = True
+
+    def clear(self) -> None:
+        super().clear()
+        self.modified = True
+
+    def pop(self, key: Any, *args: Any) -> Any:
+        if key in self:
+            self.modified = True
+        return super().pop(key, *args)
+
+    def popitem(self) -> tuple[Any, Any]:
+        self.modified = True
+        return super().popitem()
+
+    def setdefault(self, key: Any, default: Any = None) -> Any:
+        if key not in self:
+            self.modified = True
+        return super().setdefault(key, default)
+
+    def update(self, *args: Any, **kwargs: Any) -> None:
+        super().update(*args, **kwargs)
+        self.modified = True
+
+    def to_dict(self) -> dict[str, Any]:
+        return dict(self)
 
 
 class SessionRecord(SQLModel, table=True):
@@ -53,7 +103,6 @@ class SessionModel:
 
     def __init__(self, engine) -> None:
         self._engine = engine
-        self._serializer = JSONSerializer()
 
     def get(self, session_id: str | None) -> Session | None:
         """Return a session by id, or ``None`` if missing/expired."""
@@ -68,7 +117,11 @@ class SessionModel:
                 db.delete(record)
                 db.commit()
                 return None
-            return self._serializer.read(record.data)
+            try:
+                loaded = json.loads(record.data) if record.data else {}
+            except ValueError:
+                loaded = {}
+            return Session(loaded if isinstance(loaded, dict) else {})
 
     def save(
         self,
@@ -86,7 +139,7 @@ class SessionModel:
         false for in-place token refreshes, which must not extend the session's
         lifetime.
         """
-        payload = self._serializer.write(session)
+        payload = json.dumps(session.to_dict(), ensure_ascii=False)
         now = time.time()
 
         with DbSession(self._engine) as db:
@@ -129,7 +182,7 @@ class SessionModel:
             db.delete(record)
 
 
-class SqliteSessionStore(SessionStore):
+class SqliteSessionStore:
     """Persist sessions in SQLite, exposing only a signed session id.
 
     The session id is signed with ``secret_key`` so a client cannot forge or
@@ -177,7 +230,15 @@ class SqliteSessionStore(SessionStore):
             expires_at=expires_at,
         )
         assert session_id is not None
-        response.set_cookie(self._prepare_cookie(self._signer.dumps(session_id)))
+        response.set_cookie(
+            key=self._session_cookie,
+            value=self._signer.dumps(session_id),
+            path="/",
+            httponly=True,
+            max_age=self.session_max_age,
+            secure=self._secure,
+            samesite="lax",
+        )
 
     def read_session_id(self, request: Request) -> str | None:
         """Return the verified session id carried by the request, if any."""
@@ -213,20 +274,42 @@ class SqliteSessionStore(SessionStore):
             return None
         return value if isinstance(value, str) and value else None
 
-    def _prepare_cookie(self, value: str) -> Cookie:
-        cookie = Cookie(
-            self._session_cookie,
-            value,
-            path="/",
-            http_only=True,
-            max_age=self.session_max_age or -1,
-        )
-        cookie.secure = self._secure
-        cookie.same_site = CookieSameSiteMode.LAX
-        return cookie
-
     def _clear_cookie(self, response: Response) -> None:
-        cookie = Cookie(self._session_cookie, "", path="/", http_only=True, max_age=0)
-        cookie.secure = self._secure
-        cookie.same_site = CookieSameSiteMode.LAX
-        response.set_cookie(cookie)
+        response.set_cookie(
+            key=self._session_cookie,
+            value="",
+            path="/",
+            httponly=True,
+            max_age=0,
+            secure=self._secure,
+            samesite="lax",
+        )
+
+
+class SqliteSessionMiddleware:
+    """ASGI middleware that populates ``request.session`` from SQLite."""
+
+    def __init__(self, app: ASGIApp, store: SqliteSessionStore) -> None:
+        self.app = app
+        self.store = store
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+
+        request = Request(scope, receive=receive)
+        session = await self.store.load(request)
+        scope["session"] = session
+
+        async def send_wrapper(message: Message) -> None:
+            if message["type"] == "http.response.start" and session.modified:
+                cookie_response = Response()
+                await self.store.save(request, cookie_response, session)
+                headers = MutableHeaders(scope=message)
+                for key, value in cookie_response.raw_headers:
+                    if key.lower() == b"set-cookie":
+                        headers.append(key.decode("latin-1"), value.decode("latin-1"))
+            await send(message)
+
+        await self.app(scope, receive, send_wrapper)

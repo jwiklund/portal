@@ -19,12 +19,11 @@ from __future__ import annotations
 import textwrap
 from urllib.parse import quote, urlsplit
 
-from blacksheep import Request
-from blacksheep.server.responses import json as json_response
-from blacksheep.server.responses import redirect, text
+from fastapi import Request
+from fastapi.responses import JSONResponse, PlainTextResponse
 
 from born_portal.auth.guard import allow_anonymous, auth
-from born_portal.core import ADMIN_ROLE, BASE_URL, form_value, render
+from born_portal.core import ADMIN_ROLE, BASE_URL, form_value, redirect, render
 from born_portal.tool import tool_playlist, tool_song, tool_store
 from born_portal.tool.common import (
     ToolAuthError,
@@ -74,16 +73,15 @@ def _tool_specs() -> list[dict]:
 
 
 def _presented_token(request: Request) -> str | None:
-    header = request.get_first_header(b"authorization")
+    header = request.headers.get("authorization")
     if header:
-        value = header.decode("utf-8", "replace").strip()
+        value = header.strip()
         if value.lower().startswith("bearer "):
             token = value[7:].strip()
             if token:
                 return token
 
-    params = dict(request.query)
-    token = params.get("token", [None])[0]
+    token = request.query_params.get("token")
     if isinstance(token, str) and token.strip():
         return token.strip()
     return None
@@ -113,10 +111,10 @@ def _is_same_origin(request: Request) -> bool:
     if expected is None:
         return False
 
-    raw = request.get_first_header(b"origin") or request.get_first_header(b"referer")
+    raw = request.headers.get("origin") or request.headers.get("referer")
     if not raw:
         return False
-    supplied = _normalized_origin(raw.decode("utf-8", "replace").strip())
+    supplied = _normalized_origin(raw.strip())
     return supplied is not None and supplied == expected
 
 
@@ -125,9 +123,9 @@ def register_routes(app, engine, header, session_store):
     event_info = EventInfoStore(engine)
     jobs = PlaylistJobs()
 
-    @app.on_stop
-    async def _cancel_playlist_jobs():
-        jobs.cancel_all()
+    shutdown_hooks = getattr(app.state, "shutdown_hooks", None)
+    if isinstance(shutdown_hooks, list):
+        shutdown_hooks.append(jobs.cancel_all)
 
     header.register("/tools", "Tools", section="menu", admin_only=True, order=70)
 
@@ -177,7 +175,7 @@ def register_routes(app, engine, header, session_store):
         except Exception as e:
             raise spotify.SpotifyError(f"Could not refresh Spotify login: {e}") from e
 
-    @app.router.get("/tools")
+    @app.get("/tools")
     @auth(roles=[ADMIN_ROLE])
     async def tool_page(request: Request):
         user = request.session.get("user") or ""
@@ -192,11 +190,11 @@ def register_routes(app, engine, header, session_store):
             spotify_connected=spotify.is_connected(request.session),
         )
 
-    @app.router.post("/tools/enable")
+    @app.post("/tools/enable")
     @auth(roles=[ADMIN_ROLE])
     async def tool_enable(request: Request):
         if not _is_same_origin(request):
-            return text("Cross-origin request rejected.", status=403)
+            return PlainTextResponse("Cross-origin request rejected.", status_code=403)
         user = request.session.get("user") or ""
         _, token = store.create(
             user,
@@ -206,31 +204,33 @@ def register_routes(app, engine, header, session_store):
         _flash(request.session, api_url=api_url)
         return redirect("/tools")
 
-    @app.router.post("/tools/disable")
+    @app.post("/tools/disable")
     @auth(roles=[ADMIN_ROLE])
     async def tool_disable(request: Request):
         if not _is_same_origin(request):
-            return text("Cross-origin request rejected.", status=403)
+            return PlainTextResponse("Cross-origin request rejected.", status_code=403)
         user = request.session.get("user") or ""
         jobs.cancel_for_user(user)
         store.disable(user)
         return redirect("/tools")
 
-    @app.router.post("/upcoming/potential/more-info")
+    @app.post("/upcoming/potential/more-info")
     @auth(roles=[ADMIN_ROLE])
     async def upcoming_potential_more_info(request: Request):
         """Activate a per-event store tool session and send the user to Kagi."""
         if not _is_same_origin(request):
-            return text("Cross-origin request rejected.", status=403)
+            return PlainTextResponse("Cross-origin request rejected.", status_code=403)
 
         form = await request.form()
         event_url = (form_value(form, "url") or "").strip()
         links_value = form_value(form, "links") or event_url
         if not event_url:
-            return text("Missing event URL.", status=400)
+            return PlainTextResponse("Missing event URL.", status_code=400)
         validated = _more_info_urls(event_url, links_value)
         if validated is None:
-            return text("Event URL and links must be http or https URLs.", status=400)
+            return PlainTextResponse(
+                "Event URL and links must be http or https URLs.", status_code=400
+            )
         event_url, links = validated
 
         user = request.session.get("user") or ""
@@ -251,7 +251,7 @@ def register_routes(app, engine, header, session_store):
         )
         return redirect(f"https://assistant.kagi.com/?q={quote(prompt)}")
 
-    @app.router.get("/tools/view")
+    @app.get("/tools/view")
     @auth(roles=[ADMIN_ROLE])
     async def tool_view(request: Request):
         return await render(
@@ -260,8 +260,7 @@ def register_routes(app, engine, header, session_store):
             tools=_tool_specs(),
         )
 
-    @app.router.get("/tools/api")
-    @app.router.head("/tools/api")
+    @app.api_route("/tools/api", methods=["GET", "HEAD"])
     @allow_anonymous()
     @head_aware
     async def tool_api_index(request: Request):
@@ -270,7 +269,7 @@ def register_routes(app, engine, header, session_store):
         except ToolAuthError as e:
             return json_error(str(e), status=401)
 
-        return json_response(
+        return JSONResponse(
             {
                 "description": (
                     "The token used to call this endpoint is required for every "

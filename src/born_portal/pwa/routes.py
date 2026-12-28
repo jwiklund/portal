@@ -1,9 +1,8 @@
 from pathlib import Path
 
 import aiofiles
-from blacksheep import Request, Response
-from blacksheep.contents import Content
-from blacksheep.server.responses import json
+from fastapi import Request, Response
+from fastapi.responses import JSONResponse
 
 from born_portal.auth.guard import allow_anonymous
 
@@ -11,10 +10,10 @@ HERE = Path(__file__).parent
 
 
 def register_routes(app):
-    @app.router.get("/manifest.json")
+    @app.get("/manifest.json")
     @allow_anonymous()
     async def manifest(request: Request):
-        return json(
+        return JSONResponse(
             {
                 "name": "Portal",
                 "short_name": "Portal",
@@ -31,14 +30,14 @@ def register_routes(app):
             }
         )
 
-    @app.router.get("/icon.svg")
+    @app.get("/icon.svg")
     @allow_anonymous()
     async def icon_svg(request: Request):
         async with aiofiles.open(HERE / "icon.svg", "rb") as f:
-            return Response(200, content=Content(b"image/svg+xml", await f.read()))
+            return Response(content=await f.read(), media_type="image/svg+xml")
 
-    @app.router.get("/icon-180.png")
+    @app.get("/icon-180.png")
     @allow_anonymous()
     async def icon_180(request: Request):
         async with aiofiles.open(HERE / "icon-180.png", "rb") as f:
-            return Response(200, content=Content(b"image/png", await f.read()))
+            return Response(content=await f.read(), media_type="image/png")

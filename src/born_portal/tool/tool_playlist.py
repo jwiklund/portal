@@ -13,8 +13,8 @@ from __future__ import annotations
 import hashlib
 import json
 
-from blacksheep import Request
-from blacksheep.server.responses import json as json_response
+from fastapi import Request
+from fastapi.responses import JSONResponse
 
 from born_portal import playlist
 from born_portal.auth.guard import allow_anonymous
@@ -70,7 +70,7 @@ def _request_key(
 def _job_response(job):
     """Build the response for a job's current state, without consuming it."""
     if job.status == "running":
-        return json_response(
+        return JSONResponse(
             {
                 "job_id": job.id,
                 "status": "running",
@@ -81,27 +81,27 @@ def _job_response(job):
                     "done or error. There is no need to start another job."
                 ),
             },
-            status=202,
+            status_code=202,
         )
     if job.status == "cancelled":
-        return json_response(
+        return JSONResponse(
             {
                 "job_id": job.id,
                 "status": "cancelled",
                 "error": "The playlist job was cancelled.",
             },
-            status=410,
+            status_code=410,
         )
     if job.status == "error":
-        return json_response(
+        return JSONResponse(
             {
                 "job_id": job.id,
                 "status": "error",
                 "error": job.error or "Could not create the playlist.",
             },
-            status=502,
+            status_code=502,
         )
-    return json_response({"job_id": job.id, "status": "done", "playlist": job.result})
+    return JSONResponse({"job_id": job.id, "status": "done", "playlist": job.result})
 
 
 def tool_spec(base: str) -> dict:
@@ -146,8 +146,7 @@ def tool_spec(base: str) -> dict:
 
 
 def register_routes(app, authorize, access_token, jobs, persist_session):
-    @app.router.get("/tools/api/playlist")
-    @app.router.head("/tools/api/playlist")
+    @app.api_route("/tools/api/playlist", methods=["GET", "HEAD"])
     @allow_anonymous()
     @head_aware
     async def tool_api_playlist(request: Request):
@@ -224,7 +223,7 @@ def register_routes(app, authorize, access_token, jobs, persist_session):
                     )
 
         if request.method == "HEAD":
-            return json_response({}, status=202)
+            return JSONResponse({}, status_code=202)
 
         # Another identical request may have started the job while the token
         # was being fetched; start_or_get then returns that job instead.

@@ -58,12 +58,13 @@ def _is_sensitive(key: Any) -> bool:
     return any(part in lowered for part in _SENSITIVE_KEY_PARTS)
 
 
-def _redact_query(raw: bytes) -> str:
+def _redact_query(raw: str | bytes) -> str:
     """Return the query string with sensitive values masked out."""
     if not raw:
         return ""
     try:
-        pairs = parse_qsl(raw.decode("utf-8", "replace"), keep_blank_values=True)
+        text = raw.decode("utf-8", "replace") if isinstance(raw, bytes) else raw
+        pairs = parse_qsl(text, keep_blank_values=True)
     except Exception:  # noqa: BLE001
         return "[unparseable]"
     redacted = [
@@ -94,7 +95,7 @@ def _redact(value: Any) -> Any:
 async def _capture_input(request) -> str:
     """Best-effort capture of a form or JSON body, redacted and truncated."""
     try:
-        content_type = (request.content_type() or b"").decode("latin-1").lower()
+        content_type = (request.headers.get("content-type") or "").lower()
     except Exception:  # noqa: BLE001
         return ""
 
@@ -143,11 +144,11 @@ async def record_error(
         if request is not None:
             method = getattr(request, "method", "") or ""
             try:
-                path = request.path
+                path = request.url.path
             except Exception:  # noqa: BLE001
                 path = ""
             try:
-                query = _redact_query(request.url.query or b"")
+                query = _redact_query(request.url.query or "")
             except Exception:  # noqa: BLE001
                 query = ""
             try:
@@ -155,8 +156,7 @@ async def record_error(
             except Exception:  # noqa: BLE001
                 user_value = None
             try:
-                header = request.get_first_header(b"user-agent")
-                user_agent = header.decode("utf-8", "replace") if header else None
+                user_agent = request.headers.get("user-agent")
             except Exception:  # noqa: BLE001
                 user_agent = None
             input_text = await _capture_input(request)

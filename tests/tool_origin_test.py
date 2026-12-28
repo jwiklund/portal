@@ -7,12 +7,7 @@ import born_portal.tool.routes as routes
 
 class _Request:
     def __init__(self, **headers: str):
-        self.headers = {
-            name.encode(): value.encode() for name, value in headers.items()
-        }
-
-    def get_first_header(self, name: bytes) -> bytes | None:
-        return self.headers.get(name)
+        self.headers = dict(headers)
 
 
 def _same_origin(monkeypatch, request) -> bool:

@@ -5,15 +5,8 @@ import uuid
 from pathlib import Path
 
 import aiofiles
-from blacksheep import (
-    ContentDispositionType,
-    Request,
-    Response,
-    StreamedContent,
-    redirect,
-)
-from blacksheep.exceptions import BadRequest, RangeNotSatisfiable
-from blacksheep.ranges import InvalidRangeValue, Range
+from fastapi import HTTPException, Request
+from fastapi.responses import StreamingResponse
 
 from born_portal.auth.guard import allow_anonymous, auth
 from born_portal.core import (
@@ -22,6 +15,7 @@ from born_portal.core import (
     SHOWS_CACHE_DIR,
     SHOWS_DIR,
     form_value,
+    redirect,
     render,
 )
 from born_portal.errors import record_error
@@ -191,15 +185,50 @@ async def _convert(filepath: Path, output_path: Path):
         await record_error(None, e, context={"file": filename})
 
 
+_RANGE_RE = re.compile(r"^bytes=(\d*)-(\d*)$", re.IGNORECASE)
+
+
+def _parse_byte_range(range_header: str, file_size: int) -> tuple[int, int] | None:
+    """Parse a single HTTP byte range header.
+
+    Returns ``(start, end)`` inclusive, or ``None`` for non-bytes / multipart
+    ranges that should be ignored. Raises ``HTTPException`` (400 / 416) for
+    malformed or unsatisfiable single byte ranges.
+    """
+    value = range_header.strip()
+    if not value.lower().startswith("bytes=") or "," in value:
+        return None
+    match = _RANGE_RE.match(value)
+    if not match:
+        raise HTTPException(status_code=400, detail="Invalid Range header")
+    start_s, end_s = match.groups()
+    if not start_s and not end_s:
+        raise HTTPException(status_code=400, detail="Invalid Range header")
+
+    if not start_s:
+        suffix = int(end_s)
+        if suffix <= 0 or file_size <= 0:
+            raise HTTPException(status_code=416, detail="Range not satisfiable")
+        start = max(0, file_size - suffix)
+        end = file_size - 1
+    else:
+        start = int(start_s)
+        end = int(end_s) if end_s else file_size - 1
+        if start >= file_size or start > end:
+            raise HTTPException(status_code=416, detail="Range not satisfiable")
+        end = min(end, file_size - 1)
+    return start, end
+
+
 def register_routes(app, header):
     header.register("/shows", "Shows", section="menu", admin_only=True, order=50)
 
-    @app.router.get("/shows")
+    @app.get("/shows")
     @auth(roles=[ADMIN_ROLE])
     async def shows_page(request: Request):
         return await render("shows.html", request, shows=_list_shows())
 
-    @app.router.post("/shows/convert")
+    @app.post("/shows/convert")
     @auth(roles=[ADMIN_ROLE])
     async def shows_convert(request: Request):
         form = await request.form()
@@ -246,7 +275,66 @@ def register_routes(app, header):
 
         return redirect("/shows")
 
-    @app.router.get("/shows/{id}")
+    @app.get("/shows/video/{id}.mp4")
+    @allow_anonymous()
+    async def shows_video(request: Request, id: str):
+        if not _stream_filename_pattern(id):
+            return await render("error.html", request, message="Invalid stream ID.")
+        shows = [s for s in _list_shows() if s.get("stream_id") == id]
+        if len(shows) == 0:
+            return await render("error.html", request, message="Stream not found.")
+        stream_file = (
+            SHOWS_CACHE_DIR / f"{shows[0]['name']}-{shows[0]['stream_id']}.mp4"
+        )
+        if not stream_file.exists() or not stream_file.is_file():
+            return await render("error.html", request, message="Stream file not found.")
+
+        file_size = stream_file.stat().st_size
+
+        range_header = request.headers.get("range")
+        byte_range = (
+            _parse_byte_range(range_header, file_size) if range_header else None
+        )
+
+        if byte_range is not None:
+            start, end = byte_range
+            content_length = end - start + 1
+            status = 206
+            headers = {
+                "Accept-Ranges": "bytes",
+                "Content-Range": f"bytes {start}-{end}/{file_size}",
+                "Content-Length": str(content_length),
+                "Content-Disposition": "inline",
+            }
+        else:
+            start, end = 0, file_size - 1
+            content_length = file_size
+            status = 200
+            headers = {
+                "Accept-Ranges": "bytes",
+                "Content-Length": str(content_length),
+                "Content-Disposition": "inline",
+            }
+
+        async def data_provider():
+            async with aiofiles.open(stream_file, "rb") as f:
+                await f.seek(start)
+                remaining = content_length
+                while remaining > 0:
+                    chunk = await f.read(min(1024 * 1024, remaining))
+                    if not chunk:
+                        break
+                    remaining -= len(chunk)
+                    yield chunk
+
+        return StreamingResponse(
+            data_provider(),
+            status_code=status,
+            headers=headers,
+            media_type="video/mp4",
+        )
+
+    @app.get("/shows/{id}")
     @auth(roles=[ADMIN_ROLE])
     async def shows_player(request: Request, id: str):
         if not _stream_filename_pattern(id):
@@ -267,74 +355,3 @@ def register_routes(app, header):
             title=shows[0]["name"],
             video_url=f"{BASE_URL}/shows/video/{id}.mp4",
         )
-
-    @app.router.get("/shows/video/{id}.mp4")
-    @allow_anonymous()
-    async def shows_video(request: Request, id: str):
-        if not _stream_filename_pattern(id):
-            return await render("error.html", request, message="Invalid stream ID.")
-        shows = [s for s in _list_shows() if s.get("stream_id") == id]
-        if len(shows) == 0:
-            return await render("error.html", request, message="Stream not found.")
-        stream_file = (
-            SHOWS_CACHE_DIR / f"{shows[0]['name']}-{shows[0]['stream_id']}.mp4"
-        )
-        if not stream_file.exists() or not stream_file.is_file():
-            return await render("error.html", request, message="Stream file not found.")
-
-        file_size = stream_file.stat().st_size
-
-        range_header = request.get_first_header(b"range")
-        requested_range = None
-        if range_header:
-            try:
-                requested_range = Range.parse(range_header)
-            except InvalidRangeValue:
-                raise BadRequest("Invalid Range header")
-            if requested_range.unit != "bytes" or requested_range.is_multipart:
-                # ignore units we don't understand; keep it simple and skip
-                # multipart ranges (rare for a single <video> tag request)
-                requested_range = None
-
-        headers = [(b"Accept-Ranges", b"bytes")]
-
-        if requested_range:
-            if not requested_range.can_satisfy(file_size):
-                raise RangeNotSatisfiable()
-
-            part = requested_range.parts[0]
-            start = (
-                part.start if part.start is not None else file_size - (part.end or 0)
-            )
-            end = (
-                part.end
-                if (part.end is not None and part.start is not None)
-                else file_size - 1
-            )
-
-            content_length = end - start + 1
-            status = 206
-            headers.append(
-                (b"Content-Range", f"bytes {start}-{end}/{file_size}".encode())
-            )
-        else:
-            start, end = 0, file_size - 1
-            content_length = file_size
-            status = 200
-
-        async def data_provider():
-            async with aiofiles.open(stream_file, "rb") as f:
-                await f.seek(start)
-                remaining = content_length
-                while remaining > 0:
-                    chunk = await f.read(min(1024 * 1024, remaining))
-                    if not chunk:
-                        break
-                    remaining -= len(chunk)
-                    yield chunk
-
-        content = StreamedContent(b"video/mp4", data_provider, content_length)
-        headers.append(
-            (b"Content-Disposition", ContentDispositionType.INLINE.value.encode())
-        )
-        return Response(status, headers, content)

@@ -11,11 +11,11 @@ the potential events page.
 
 from __future__ import annotations
 
-from blacksheep import Request
-from blacksheep.server.responses import json as json_response
-from blacksheep.server.responses import redirect
+from fastapi import Request
+from fastapi.responses import JSONResponse
 
 from born_portal.auth.guard import allow_anonymous
+from born_portal.core import redirect
 from born_portal.errors import record_error
 from born_portal.tool.common import (
     ToolAuthError,
@@ -71,8 +71,7 @@ def tool_spec(base: str) -> dict:
 
 
 def register_routes(app, authorize, event_info, revoke_token):
-    @app.router.get("/tools/api/store")
-    @app.router.head("/tools/api/store")
+    @app.api_route("/tools/api/store", methods=["GET", "HEAD"])
     @allow_anonymous()
     @head_aware
     async def tool_api_store(request: Request):
@@ -105,7 +104,7 @@ def register_routes(app, authorize, event_info, revoke_token):
             return json_error("ticket_link must be an http or https URL.")
 
         if request.method == "HEAD":
-            return json_response({})
+            return JSONResponse({})
 
         try:
             event_info.save(row.event_url, fields)

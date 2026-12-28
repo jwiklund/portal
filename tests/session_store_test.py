@@ -2,15 +2,23 @@
 
 import asyncio
 import time
+from http.cookies import SimpleCookie
 
-from blacksheep import Request, Response
-from blacksheep.cookies import CookieSameSiteMode
-from blacksheep.sessions import Session
+import httpx2
+from fastapi import FastAPI
+from fastapi.responses import JSONResponse
 from itsdangerous import URLSafeTimedSerializer
 from sqlmodel import Session as DbSession
 from sqlmodel import SQLModel, create_engine, select
+from starlette.requests import Request
+from starlette.responses import Response
 
-from born_portal.utils.sessions import SessionRecord, SqliteSessionStore
+from born_portal.utils.sessions import (
+    Session,
+    SessionRecord,
+    SqliteSessionMiddleware,
+    SqliteSessionStore,
+)
 
 _SECRET = "test-secret"
 _COOKIE = "session"
@@ -27,12 +35,32 @@ def _request(cookie_value=None, name=_COOKIE):
     headers = []
     if cookie_value is not None:
         headers.append((b"cookie", f"{name}={cookie_value}".encode()))
-    return Request("GET", b"/", headers)
+    scope = {
+        "type": "http",
+        "asgi": {"version": "3.0"},
+        "http_version": "1.1",
+        "method": "GET",
+        "scheme": "http",
+        "path": "/",
+        "raw_path": b"/",
+        "query_string": b"",
+        "headers": headers,
+        "client": ("127.0.0.1", 1234),
+        "server": ("testserver", 80),
+    }
+    return Request(scope)
+
+
+def _cookie_morsel(response: Response, name: str = _COOKIE):
+    raw = response.headers.get("set-cookie", "")
+    jar = SimpleCookie()
+    jar.load(raw)
+    return jar[name]
 
 
 def _save(store, session, request=None):
     request = request or _request()
-    response = Response(200)
+    response = Response(status_code=200)
     asyncio.run(store.save(request, response, session))
     return response
 
@@ -50,7 +78,7 @@ def test_save_then_load_round_trips(tmp_path):
     store, _ = _make_store(tmp_path)
     response = _save(store, Session({"user": "me@example.com"}))
 
-    cookie = response.cookies[_COOKIE].value
+    cookie = _cookie_morsel(response).value
     loaded = _load(store, cookie)
 
     assert loaded.get("user") == "me@example.com"
@@ -63,7 +91,7 @@ def test_cookie_does_not_reveal_payload(tmp_path):
         Session({"user": "me@example.com", "spotify_refresh_token": "SECRET123"}),
     )
 
-    cookie = response.cookies[_COOKIE].value
+    cookie = _cookie_morsel(response).value
     assert "me@example.com" not in cookie
     assert "SECRET123" not in cookie
 
@@ -75,7 +103,7 @@ def test_no_cookie_loads_empty_session(tmp_path):
 
 def test_tampered_cookie_is_rejected(tmp_path):
     store, _ = _make_store(tmp_path)
-    cookie = _save(store, Session({"user": "me@example.com"})).cookies[_COOKIE].value
+    cookie = _cookie_morsel(_save(store, Session({"user": "me@example.com"}))).value
 
     # Change the first payload character to every other base64url character.
     # That position carries significant bits, so each variant must fail
@@ -106,7 +134,7 @@ def test_cookie_signed_with_other_secret_is_rejected(tmp_path):
 
 def test_expired_record_drops_session(tmp_path):
     store, engine = _make_store(tmp_path)
-    cookie = _save(store, Session({"user": "me@example.com"})).cookies[_COOKIE].value
+    cookie = _cookie_morsel(_save(store, Session({"user": "me@example.com"}))).value
 
     with DbSession(engine) as db:
         record = db.exec(select(SessionRecord)).first()
@@ -124,24 +152,24 @@ def test_expired_record_drops_session(tmp_path):
 
 def test_empty_session_clears_cookie_and_row(tmp_path):
     store, engine = _make_store(tmp_path)
-    cookie = _save(store, Session({"user": "me@example.com"})).cookies[_COOKIE].value
+    cookie = _cookie_morsel(_save(store, Session({"user": "me@example.com"}))).value
     assert len(_rows(engine)) == 1
 
     response = _save(store, Session(), request=_request(cookie))
 
     assert _rows(engine) == []
-    assert response.cookies[_COOKIE].max_age == 0
+    assert _cookie_morsel(response)["max-age"] == "0"
 
 
 def test_cookie_security_attributes(tmp_path):
     store, _ = _make_store(tmp_path, secure=True)
-    cookie = _save(store, Session({"user": "me@example.com"})).cookies[_COOKIE]
+    morsel = _cookie_morsel(_save(store, Session({"user": "me@example.com"})))
 
-    assert cookie.http_only is True
-    assert cookie.secure is True
-    assert cookie.same_site == CookieSameSiteMode.LAX
-    assert cookie.path == "/"
-    assert cookie.max_age == 3600
+    assert bool(morsel["httponly"]) is True
+    assert bool(morsel["secure"]) is True
+    assert morsel["samesite"].lower() == "lax"
+    assert morsel["path"] == "/"
+    assert morsel["max-age"] == "3600"
 
 
 def test_load_by_id_reads_a_session_without_a_cookie(tmp_path):
@@ -210,13 +238,55 @@ def test_load_by_id_ignores_missing_or_expired_rows(tmp_path):
 
 def test_new_cookie_minted_per_modified_request(tmp_path):
     store, engine = _make_store(tmp_path)
-    first = _save(store, Session({"oauth_state": "abc"})).cookies[_COOKIE].value
-    second = (
+    first = _cookie_morsel(_save(store, Session({"oauth_state": "abc"}))).value
+    second = _cookie_morsel(
         _save(store, Session({"oauth_state": "abc"}), request=_request(first))
-        .cookies[_COOKIE]
-        .value
-    )
+    ).value
 
     # Reusing a valid id updates the existing row rather than creating another.
     assert first == second
     assert len(_rows(engine)) == 1
+
+
+def test_middleware_round_trips_and_clears_session_cookie(tmp_path):
+    store, engine = _make_store(tmp_path)
+    app = FastAPI()
+    app.add_middleware(SqliteSessionMiddleware, store=store)
+
+    @app.get("/set")
+    async def set_value(request: Request):
+        request.session["user"] = "me@example.com"
+        return Response(status_code=204)
+
+    @app.get("/get")
+    async def get_value(request: Request):
+        return JSONResponse({"user": request.session.get("user")})
+
+    @app.get("/logout")
+    async def logout(request: Request):
+        request.session.clear()
+        return Response(status_code=204)
+
+    async def run():
+        transport = httpx2.ASGITransport(app=app)
+        async with httpx2.AsyncClient(
+            transport=transport, base_url="http://testserver"
+        ) as client:
+            set_response = await client.get("/set")
+            assert set_response.status_code == 204
+            assert "set-cookie" in set_response.headers
+            assert len(_rows(engine)) == 1
+
+            loaded = await client.get("/get")
+            assert loaded.status_code == 200
+            assert loaded.json() == {"user": "me@example.com"}
+
+            logout_response = await client.get("/logout")
+            assert logout_response.status_code == 204
+            assert "max-age=0" in logout_response.headers["set-cookie"].lower()
+            assert _rows(engine) == []
+
+            after_logout = await client.get("/get")
+            assert after_logout.json() == {"user": None}
+
+    asyncio.run(run())

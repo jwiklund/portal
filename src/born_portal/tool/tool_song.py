@@ -2,8 +2,8 @@
 
 from __future__ import annotations
 
-from blacksheep import Request
-from blacksheep.server.responses import json as json_response
+from fastapi import Request
+from fastapi.responses import JSONResponse
 
 from born_portal.auth.guard import allow_anonymous
 from born_portal.errors import record_error
@@ -36,8 +36,7 @@ def tool_spec(base: str) -> dict:
 
 
 def register_routes(app, authorize, persist_session):
-    @app.router.get("/tools/api/song")
-    @app.router.head("/tools/api/song")
+    @app.api_route("/tools/api/song", methods=["GET", "HEAD"])
     @allow_anonymous()
     @head_aware
     async def tool_api_song(request: Request):
@@ -64,7 +63,7 @@ def register_routes(app, authorize, persist_session):
             )
 
         if request.method == "HEAD":
-            return json_response({})
+            return JSONResponse({})
 
         result: dict = {"query": query, "type": kind}
         try:
@@ -91,4 +90,4 @@ def register_routes(app, authorize, persist_session):
                     e,
                     context={"tool": "song", "stage": "persist_session"},
                 )
-        return json_response(result)
+        return JSONResponse(result)

@@ -1,6 +1,7 @@
 """Header links and alert markers for admins (unread notifications, errors)."""
 
 import asyncio
+from types import SimpleNamespace
 from typing import Any, cast
 
 from born_portal import core
@@ -15,8 +16,9 @@ from born_portal.utils.headers import (
 class _Request:
     def __init__(self, email: str, provider: HeaderProvider, path: str = "/upcoming"):
         self.session = {"user": email}
+        self.url = SimpleNamespace(path=path)
         self.path = path
-        self.header_provider = provider
+        self.state = SimpleNamespace(header_provider=provider)
 
 
 def _body(monkeypatch, email: str, provider: HeaderProvider, path="/upcoming") -> str:
@@ -31,8 +33,7 @@ def _body(monkeypatch, email: str, provider: HeaderProvider, path="/upcoming") -
             push_configured=False,
         )
     )
-    assert response.content is not None
-    return response.content.body.decode()
+    return bytes(response.body).decode()
 
 
 def _attention(kind: str, count: int, label: str):

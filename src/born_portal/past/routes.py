@@ -2,13 +2,12 @@ from __future__ import annotations
 
 import json
 
-from blacksheep import Request
-from blacksheep.server.responses import json as json_response
-from blacksheep.server.responses import redirect
+from fastapi import Request
+from fastapi.responses import JSONResponse
 
 from born_portal import past
 from born_portal.auth.guard import auth
-from born_portal.core import ADMIN_ROLE, VIEWER_ROLE, form_value, render
+from born_portal.core import ADMIN_ROLE, VIEWER_ROLE, form_value, redirect, render
 from born_portal.errors import record_error
 from born_portal.past.model import ArtistData, PastData
 from born_portal.utils import spotify
@@ -19,7 +18,7 @@ def register_routes(app, engine, header):
     store = past.PastStore(engine)
     header.register("/past", "Past", viewer_path="/past/view", order=20)
 
-    @app.router.get("/past")
+    @app.get("/past")
     @auth(roles=[ADMIN_ROLE])
     async def past_list(request: Request):
         past_items = store.list_all()
@@ -30,12 +29,12 @@ def register_routes(app, engine, header):
             past=past_items,
         )
 
-    @app.router.get("/past/view")
+    @app.get("/past/view")
     @auth(roles=[VIEWER_ROLE])
     async def view_past_list(request: Request):
         return await past_list(request)
 
-    @app.router.get("/past/new")
+    @app.get("/past/new")
     @auth(roles=[ADMIN_ROLE])
     async def past_new(request: Request):
         known_album_uris = store.known_album_uris()
@@ -48,12 +47,12 @@ def register_routes(app, engine, header):
             spotify_connected=spotify.is_connected(request.session),
         )
 
-    @app.router.get("/past/import")
+    @app.get("/past/import")
     @auth(roles=[ADMIN_ROLE])
     async def past_import(request: Request):
         return await render("past_import.html", request)
 
-    @app.router.post("/past/import")
+    @app.post("/past/import")
     @auth(roles=[ADMIN_ROLE])
     async def past_import_post(request: Request):
         form = await request.form()
@@ -86,7 +85,7 @@ def register_routes(app, engine, header):
             spotify_connected=spotify.is_connected(request.session),
         )
 
-    @app.router.get("/past/edit/{past_id}")
+    @app.get("/past/edit/{past_id}")
     @auth(roles=[ADMIN_ROLE])
     async def past_edit(request: Request, past_id: int):
         past_data = store.get_by_id(past_id)
@@ -103,13 +102,12 @@ def register_routes(app, engine, header):
             spotify_connected=spotify.is_connected(request.session),
         )
 
-    @app.router.get("/past/api/spotify/search")
+    @app.get("/past/api/spotify/search")
     @auth(roles=[ADMIN_ROLE])
     async def spotify_search(request: Request):
-        params = dict(request.query)
-        query = (params.get("q", [""])[0] or "").strip()
+        query = (request.query_params.get("q") or "").strip()
         if not query:
-            return json_response({"artists": []})
+            return JSONResponse({"artists": []})
 
         try:
             artists = await spotify.search_artists_for_session(request.session, query)
@@ -117,14 +115,14 @@ def register_routes(app, engine, header):
             # A normal JSON body, not a 5xx: reverse proxies (e.g. Cloudflare)
             # replace upstream 5xx responses with their own HTML error page,
             # which the browser then fails to parse as JSON.
-            return json_response({"error": str(e)})
+            return JSONResponse({"error": str(e)})
         except Exception as e:  # noqa: BLE001
             await record_error(request, e, context={"query": query})
-            return json_response({"error": str(e)})
+            return JSONResponse({"error": str(e)})
 
-        return json_response({"artists": artists})
+        return JSONResponse({"artists": artists})
 
-    @app.router.get("/past/{past_id}")
+    @app.get("/past/{past_id}")
     @auth(roles=[ADMIN_ROLE])
     async def past_detail(request: Request, past_id: int):
         past_data = store.get_by_id(past_id)
@@ -151,12 +149,12 @@ def register_routes(app, engine, header):
             album_error=album_error,
         )
 
-    @app.router.get("/past/{past_id}/view")
+    @app.get("/past/{past_id}/view")
     @auth(roles=[VIEWER_ROLE])
     async def view_past_detail(request: Request, past_id: int):
         return await past_detail(request, past_id)
 
-    @app.router.post("/past/save")
+    @app.post("/past/save")
     @auth(roles=[ADMIN_ROLE])
     async def past_save(request: Request):
         form = await request.form()
@@ -196,7 +194,7 @@ def register_routes(app, engine, header):
 
         return redirect(f"/past/{saved_id}")
 
-    @app.router.post("/past/delete")
+    @app.post("/past/delete")
     @auth(roles=[ADMIN_ROLE])
     async def past_delete(request: Request):
         form = await request.form()

@@ -2,9 +2,9 @@ import secrets
 import urllib.parse
 
 import httpx2
-from blacksheep import Request, allow_anonymous
-from blacksheep.server.responses import redirect
+from fastapi import Request
 
+from born_portal.auth.guard import allow_anonymous
 from born_portal.core import (
     GOOGLE_AUTH_URL,
     GOOGLE_CLIENT_ID,
@@ -13,6 +13,7 @@ from born_portal.core import (
     GOOGLE_USERINFO_URL,
     REDIRECT_URI,
     is_viewer,
+    redirect,
     render,
 )
 
@@ -30,7 +31,7 @@ def verified_email(userinfo: dict) -> str | None:
 
 
 def register_routes(app):
-    @app.router.get("/login")
+    @app.get("/login")
     @allow_anonymous()
     async def login_page(request: Request):
         if request.session.get("user"):
@@ -39,12 +40,12 @@ def register_routes(app):
             return redirect("/upcoming")
         return await render("login.html")
 
-    @app.router.get("/auth/google")
+    @app.get("/auth/google")
     @allow_anonymous()
     async def auth_google(request: Request):
         """Kick off the OAuth flow."""
         state = secrets.token_urlsafe(16)
-        request.session["oauth_state"] = state  # type: ignore[index]
+        request.session["oauth_state"] = state
 
         params = {
             "client_id": GOOGLE_CLIENT_ID,
@@ -58,13 +59,12 @@ def register_routes(app):
         url = GOOGLE_AUTH_URL + "?" + urllib.parse.urlencode(params)
         return redirect(url)
 
-    @app.router.get("/auth/callback")
+    @app.get("/auth/callback")
     @allow_anonymous()
     async def auth_callback(request: Request):
         """Google redirects here with ?code=… and ?state=…"""
-        params = dict(request.query)
-        code = params.get("code", [None])[0]
-        state = params.get("state", [None])[0]
+        code = request.query_params.get("code")
+        state = request.query_params.get("state")
 
         if not code or state != request.session.get("oauth_state"):
             return await render(
@@ -105,7 +105,7 @@ def register_routes(app):
             return redirect("/upcoming/view")
         return redirect("/upcoming")
 
-    @app.router.get("/logout")
+    @app.get("/logout")
     @allow_anonymous()
     async def logout(request: Request):
         request.session.clear()

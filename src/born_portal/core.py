@@ -1,5 +1,5 @@
 """
-BlackSheep + Google OAuth example.
+FastAPI + Google OAuth portal configuration and shared rendering helpers.
 
 All routes are protected except:
   GET /login   – renders the login page
@@ -18,8 +18,8 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from blacksheep import Request, Response
-from blacksheep.server.responses import html
+from fastapi import Request, Response
+from fastapi.responses import HTMLResponse, RedirectResponse
 from jinja2 import Environment, FileSystemLoader
 
 # ---------------------------------------------------------------------------
@@ -113,14 +113,30 @@ def current_year() -> int:
     return datetime.now(UTC).astimezone().year
 
 
-async def render(template_name: str, request: Request | None = None, **ctx) -> Response:
+def redirect(url: str, status_code: int = 302) -> RedirectResponse:
+    """Return a 302 redirect (Starlette defaults to 307)."""
+    return RedirectResponse(url=url, status_code=status_code)
+
+
+async def render(
+    template_name: str,
+    request: Request | None = None,
+    *,
+    status_code: int = 200,
+    **ctx,
+) -> Response:
     if request is not None:
         ctx.setdefault("user", user(request))
         ctx.setdefault("is_admin", is_admin(request))
-        ctx.setdefault("current_path", request.path)
+        ctx.setdefault("current_path", request.url.path)
         ctx.setdefault("header_main", [])
         ctx.setdefault("header_menu", [])
-        provider = getattr(request, "header_provider", None)
+        state = getattr(request, "state", None)
+        provider = (
+            getattr(state, "header_provider", None) if state is not None else None
+        )
+        if provider is None:
+            provider = getattr(request, "header_provider", None)
         if provider is not None:
             ctx.update(
                 await provider.context(
@@ -133,4 +149,7 @@ async def render(template_name: str, request: Request | None = None, **ctx) -> R
         ctx.setdefault("current_path", "/")
         ctx.setdefault("header_main", [])
         ctx.setdefault("header_menu", [])
-    return html(jinja.get_template(template_name).render(**ctx))
+    return HTMLResponse(
+        content=jinja.get_template(template_name).render(**ctx),
+        status_code=status_code,
+    )

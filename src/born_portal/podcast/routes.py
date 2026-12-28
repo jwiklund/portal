@@ -3,12 +3,11 @@ import os
 from pathlib import Path
 from urllib.parse import quote, unquote
 
-import aiofiles
-from blacksheep import Request, file
-from blacksheep.server.responses import ContentDispositionType, redirect
+from fastapi import Request
+from fastapi.responses import FileResponse
 
 from born_portal.auth.guard import allow_anonymous, auth
-from born_portal.core import ADMIN_ROLE, form_value, render
+from born_portal.core import ADMIN_ROLE, form_value, redirect, render
 from born_portal.errors import record_error
 
 PODCAST_DIR = Path("podcasts")
@@ -57,12 +56,12 @@ def _list_podcasts() -> list[dict]:
 def register_routes(app, header):
     header.register("/podcasts", "Podcasts", admin_only=True, order=30)
 
-    @app.router.get("/podcasts")
+    @app.get("/podcasts")
     @auth(roles=[ADMIN_ROLE])
     async def podcast_page(request: Request):
         return await render("podcasts.html", request, podcasts=_list_podcasts())
 
-    @app.router.post("/podcasts/download")
+    @app.post("/podcasts/download")
     @auth(roles=[ADMIN_ROLE])
     async def podcast_download(request: Request):
         form = await request.form()
@@ -120,7 +119,7 @@ def register_routes(app, header):
 
         return redirect("/podcasts")
 
-    @app.router.post("/podcasts/delete")
+    @app.post("/podcasts/delete")
     @auth(roles=[ADMIN_ROLE])
     async def podcast_delete(request: Request):
         form = await request.form()
@@ -141,7 +140,7 @@ def register_routes(app, header):
 
         return redirect("/podcasts")
 
-    @app.router.get("/podcasts/audio/{filename}")
+    @app.get("/podcasts/audio/{filename}")
     @allow_anonymous()
     async def podcast_audio(request: Request, filename: str):
         filename = unquote(filename)
@@ -164,9 +163,8 @@ def register_routes(app, header):
         elif filename.endswith(".wav"):
             content_type = "audio/wav"
 
-        async with aiofiles.open(filepath, "rb") as f:
-            data = await f.read()
-
-        return file(
-            data, content_type, content_disposition=ContentDispositionType.INLINE
+        return FileResponse(
+            filepath,
+            media_type=content_type,
+            content_disposition_type="inline",
         )

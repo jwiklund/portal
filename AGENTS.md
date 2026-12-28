@@ -9,7 +9,7 @@ src/born_portal/
   auth/            # Authentication & authorization
     __init__.py    # Re-exports AuthMiddleware, register_routes, @auth wiring
     login.py       # Google OAuth routes (/login, /auth/google, /auth/callback, /logout)
-    guard.py       # guardpost SessionAuthHandler, configure() @auth integration
+    guard.py       # Fail-closed AuthRoute, @auth/@allow_anonymous, configure()
   routes.py        # Root redirect (/ → /upcoming)
   upcoming/        # Upcoming event CRUD: import (parse from URL), edit, delete, SQLite store
     model.py       # UpcomingData dataclass (table: upcoming)
@@ -83,44 +83,45 @@ tests/             # pytest tests
 - `artist <query>` — search Spotify for artists and print them (`--json` for raw output, `--limit`); requires `--token`, a user access token from a logged-in session (there is no app-token search path)
 - `backup [output]` / `restore [date]` — dump/load the SQLite database; `backup` defaults to `backup-YYYY-MM-DD.sql` and `restore` defaults to the latest one. The machine-local `sessions`, `tool_tokens`, `push_subscriptions` and `error_log` tables are excluded from both directions, so logins, tool tokens, push endpoints and the error log survive a restore
 
-The `app` object (BlackSheep `Application`) is the ASGI app that uvicorn serves.
+The `app` object (FastAPI `FastAPI` with `docs_url=None, redoc_url=None, openapi_url=None`) is the ASGI app that uvicorn serves.
 
 ### Middleware chain (order matters)
 
-BlackSheep sorts middlewares by category, so categories decide the nesting; within a category the order added is kept (first added is outermost).
+Starlette wraps middlewares so the **last** one added with `app.add_middleware(...)` is outermost:
 
-1. **SessionMiddleware** (`app.use_sessions`) — cookie-based sessions (signed with SECRET_KEY)
-2. **AuthenticationMiddleware** (from `auth/guard.py` `use_authentication`, category AUTH) — builds a guardpost `Identity` from the session via `SessionAuthHandler`
-3. **AuthorizationMiddleware** (from `app.use_authorization`, category AUTHZ) — enforces `@auth` decorators; anonymous → `UnauthorizedError` → redirect to `/login`
-4. **`security_headers_middleware`**, then **`header_provider_middleware`** (appended in `main.py`, category BUSINESS) — set the CSP and other security headers, and attach the shared `HeaderProvider` to `request.header_provider` so `core.render()` can resolve the nav links and attention badges
+1. **`SecurityHeadersMiddleware`** (outermost) — sets the CSP and other security headers on every HTTP response
+2. **`HeaderProviderMiddleware`** — attaches the shared `HeaderProvider` to `request.state.header_provider` so `core.render()` can resolve the nav links and attention badges
+3. **`SqliteSessionMiddleware`** — loads the server-side SQLite session into `scope["session"]` (`request.session`) and persists modified cookies on the response
+4. **`app.router`** with **`AuthRoute`** (`auth/guard.py`) — fail-closed `APIRoute` subclass that enforces `@auth` / `@allow_anonymous` before parameter parsing
 
 Handlers marked `@allow_anonymous()` are public: `/login`, `/auth/google`, `/auth/callback`, `/spotify/callback`, podcast audio and show video streaming, plus `/manifest.json`, `/icon.svg`, `/icon-180.png`, `/sw.js` (PWA assets).
 
 ### Authorization via `@auth`
 
-Handlers are annotated using BlackSheep's built-in authorization (see the [docs](https://www.neoteroi.dev/blacksheep/authorization/)). The default `authenticated` policy (auto-registered by `use_authorization()`) requires a logged-in user, and `roles=[...]` requires any listed role:
+Handlers are annotated with `@auth` / `@allow_anonymous` from `born_portal.auth`. `AuthRoute` enforces them fail-closed before parameter validation:
 
 ```python
 from born_portal.auth import auth
 from born_portal.core import ADMIN, VIEWER
 
-@app.router.get("/upcoming")
+@app.get("/upcoming")
 @auth(roles=[ADMIN])
 async def upcoming_list(request): ...
 
-@app.router.get("/upcoming/view")
+@app.get("/upcoming/view")
 @auth(roles=[VIEWER])
 async def view_upcoming_list(request): ...
 
-@app.router.get("/podcasts/audio/{filename}")
-@allow_anonymous
+@app.get("/podcasts/audio/{filename}")
+@allow_anonymous()
 async def podcast_audio(request, filename): ...
 ```
 
 - `@auth(roles=[ADMIN])` — admins only (admins also carry the `VIEWER` role so they can reach view pages).
 - `@auth(roles=[VIEWER])` — viewers and admins.
 - `@allow_anonymous()` — public (used for PWA assets, audio/video streaming). Must use the parentheses form.
-- Anonymous calls to protected handlers raise `UnauthorizedError`, mapped to a redirect to `/login` in `auth/guard.py`.
+- Anonymous calls to protected handlers raise `UnauthorizedError`, mapped to a 302 redirect to `/login` in `auth/guard.py`.
+- Authenticated calls lacking a required role raise `AuthorizationError`, mapped to `403 Forbidden`.
 
 ### Route registration pattern
 
@@ -161,7 +162,7 @@ header.register("/notifications", "Notifications", section="menu",
 
 ### Rendering
 
-All templates use `await core.render(template_name, request, **ctx)` which wraps Jinja2 rendering in a BlackSheep `html()` response. The `user()` helper (in `core.py`) extracts email from the session. Templates always receive `user=user(request)`. For page templates, `render()` also resolves the header links into `header_main` and `header_menu` from the request's header provider.
+All templates use `await core.render(template_name, request, **ctx)` which wraps Jinja2 rendering in a FastAPI `HTMLResponse`. The `user()` helper (in `core.py`) extracts email from the session. Templates always receive `user=user(request)`. For page templates, `render()` also resolves the header links into `header_main` and `header_menu` from `request.state.header_provider`.
 
 ### Templates & styles
 
@@ -196,17 +197,18 @@ Styling is centralized. `base.html` contains the whole shared design system in i
 - **Python 3.13+** required (uses `from __future__ import annotations` in some files, `|` union types)
 - **Stores require manual `close()`** — always use `try/finally` pattern (see `upcoming/routes.py` for examples)
 
-### BlackSheep
+### FastAPI
 
-- Route handlers are **async functions** that take `request: Request` as first arg
-- Query params are `dict(request.query)` — values are lists (e.g., `params.get("code", [None])[0]`)
-- Form data uses `await request.form()` — returns a dict-like object
-- `request.session` is a dict-like object for cookie session data
+- Route handlers are **async functions** that take `request: Request` as first arg (always annotate `request: Request` so FastAPI injects it instead of treating it as a query parameter)
+- Query params are `request.query_params` (`request.query_params.get("code")`, `.getlist("artists")`)
+- Form data uses `await request.form()` — returns a `FormData` mapping (requires `python-multipart`)
+- `request.session` is a dict-like `Session` object backed by SQLite via `SqliteSessionMiddleware`
+- Use `core.redirect(url)` for 302 redirects (Starlette's `RedirectResponse` defaults to 307)
+- Register static routes before parameterized routes (e.g. `/upcoming/view` before `/upcoming/{upcoming_id}`) — Starlette matches routes in registration order
 
 ### Security
 
-- `auth/guard.py` maps the session user to guardpost roles (`ADMIN` from `ADMIN_USERS`, `VIEWER` from `VIEW_USERS`); `@auth(roles=...)` enforces them
-- `AuthMiddleware` checks `request.session["user"]` against `ADMIN_USERS`/`VIEW_USERS`
+- `auth/guard.py` maps the session user to roles (`ADMIN` from `ADMIN_USERS`, `VIEWER` from `VIEW_USERS`); `AuthRoute` enforces `@auth(roles=...)` fail-closed
 - Podcast filenames are sanitized with `_safe_filename()` regex to prevent path traversal
 
 ### Error handling
@@ -224,9 +226,9 @@ except Exception as e:  # noqa: BLE001 - record, then show a friendly message
 ```
 
 - `record_error(request, exc, context=...)` persists the exception (type, message, full traceback) plus request context (method, path, redacted query string, redacted form/JSON body, user, user agent) into the `error_log` table. It **never raises** and never stores secrets: sensitive keys (`code`, `state`, `token`, `secret`, `password`, `cookie`, `session`, ...) and multipart file contents are masked. Input is truncated. Pass `request=None` for errors outside a request cycle (e.g. background tasks).
-- Any exception a handler does **not** catch is caught by the global handler registered in `errors/routes.py`; it logs at ERROR level and returns `error.html` with `USER_ERROR_MESSAGE`. Recording still happens, but without handler-specific context.
+- Any exception a handler does **not** catch is caught by the global handler registered in `errors/routes.py`; it records the error and returns `error.html` with `USER_ERROR_MESSAGE` (the ASGI server logs the traceback). Recording still happens, but without handler-specific context.
 - `/errors` (admin-only) lists recent errors and `/errors/{id}` shows the full traceback and input. `POST /errors/clear` empties the log.
-- Note: registering a handler for `Exception` marks exceptions as "handled" to BlackSheep, so the global handler logs them itself instead of relying on BlackSheep's default logging.
+- Note: Starlette's `ServerErrorMiddleware` sits outside user middlewares and re-raises after calling the global handler, so the ASGI server logs the traceback; the handler explicitly applies `app.state.security_headers` to the 500 response.
 
 ## Testing
 

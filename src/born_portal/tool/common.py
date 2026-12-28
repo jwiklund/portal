@@ -6,8 +6,8 @@ import functools
 import json
 from urllib.parse import urlsplit
 
-from blacksheep import Request, Response
-from blacksheep.server.responses import json as json_response
+from fastapi import Request, Response
+from fastapi.responses import JSONResponse
 
 
 class ToolAuthError(Exception):
@@ -30,8 +30,10 @@ def query_params(request: Request) -> dict:
     more than once (e.g. ``artists``) is returned as a list of strings.
     """
     params: dict = {}
-    for key, values in request.query.items():
-        items = [value for value in values if value is not None]
+    for key in request.query_params:
+        if key in params:
+            continue
+        items = [value for value in request.query_params.getlist(key) if value]
         if not items:
             continue
         params[key] = items[0] if len(items) == 1 else items
@@ -93,8 +95,8 @@ def artist_names(raw) -> list[str]:
     return names
 
 
-def json_error(message: str, status: int = 400) -> object:
-    return json_response({"error": message}, status=status)
+def json_error(message: str, status: int = 400) -> JSONResponse:
+    return JSONResponse({"error": message}, status_code=status)
 
 
 def head_aware(handler):
@@ -105,9 +107,11 @@ def head_aware(handler):
         response = await handler(request)
         if request.method != "HEAD":
             return response
-        headers = list(response.headers)
-        if not response.has_header(b"content-type"):
-            headers.append((b"Content-Type", b"application/json"))
-        return Response(response.status, headers, None)
+        headers = {
+            k: v for k, v in response.headers.items() if k.lower() != "content-length"
+        }
+        if not any(k.lower() == "content-type" for k in headers):
+            headers["Content-Type"] = "application/json"
+        return Response(status_code=response.status_code, headers=headers)
 
     return wrapped

@@ -1,12 +1,9 @@
 """Idempotent playlist API: the same request returns progress, then the result."""
 
 import asyncio
-import json
 
-from blacksheep import Application
-from blacksheep.server.routing import Router
-from blacksheep.sessions import Session
-from blacksheep.testing import TestClient
+import httpx2
+from fastapi import FastAPI
 from sqlmodel import SQLModel, create_engine
 
 from born_portal import tool
@@ -14,6 +11,7 @@ from born_portal.tool.store import ToolTokenStore
 from born_portal.tool.tool_playlist import _normalize_artists
 from born_portal.utils import spotify
 from born_portal.utils.headers import HeaderProvider
+from born_portal.utils.sessions import Session
 
 
 class _FakeSessions:
@@ -32,10 +30,6 @@ class _FakeSessions:
 
     def read_session_id(self, request):
         return "sid"
-
-
-async def _json(response):
-    return json.loads(await response.text())
 
 
 def test_artists_are_deduped_and_sorted():
@@ -74,73 +68,76 @@ def test_playlist_request_is_idempotent_until_access_is_disabled(tmp_path, monke
     SQLModel.metadata.create_all(engine)
     _, token = ToolTokenStore(engine).create("me@example.com", "sid")
 
-    app = Application(router=Router())
+    app = FastAPI()
     tool.register_routes(app, engine, HeaderProvider(), _FakeSessions())
 
     query = f"token={token}&event_name=Party&artists=A&artists=B"
 
     async def main():
-        await app.start()
-        client = TestClient(app)
+        transport = httpx2.ASGITransport(app=app)
+        async with httpx2.AsyncClient(
+            transport=transport, base_url="http://testserver"
+        ) as client:
+            started = await client.get(f"/tools/api/playlist?{query}")
+            assert started.status_code == 202
+            body = started.json()
+            assert body["status"] == "running"
+            assert body["poll"] == f"/tools/api/playlist?job={body['job_id']}"
+            job_id = body["job_id"]
 
-        started = await client.get(f"/tools/api/playlist?{query}")
-        assert started.status == 202
-        body = await _json(started)
-        assert body["status"] == "running"
-        assert body["poll"] == f"/tools/api/playlist?job={body['job_id']}"
-        job_id = body["job_id"]
+            # Repeating the same parameters returns the same in-progress job.
+            repeated = await client.get(f"/tools/api/playlist?{query}")
+            assert repeated.status_code == 202
+            repeated_body = repeated.json()
+            assert repeated_body["job_id"] == job_id
+            assert repeated_body["status"] == "running"
 
-        # Repeating the same parameters returns the same in-progress job.
-        repeated = await client.get(f"/tools/api/playlist?{query}")
-        assert repeated.status == 202
-        repeated_body = await _json(repeated)
-        assert repeated_body["job_id"] == job_id
-        assert repeated_body["status"] == "running"
-
-        # Polling by job id returns it too.
-        polled = await client.get(f"/tools/api/playlist?token={token}&job={job_id}")
-        assert polled.status == 202
-        assert (await _json(polled))["job_id"] == job_id
-
-        release.set()
-
-        result = None
-        for _ in range(100):
+            # Polling by job id returns it too.
             polled = await client.get(f"/tools/api/playlist?token={token}&job={job_id}")
-            result = await _json(polled)
-            if result["status"] != "running":
-                break
-            await asyncio.sleep(0.01)
+            assert polled.status_code == 202
+            assert polled.json()["job_id"] == job_id
 
-        assert result is not None
-        assert result["status"] == "done"
-        assert result["playlist"]["url"] == "https://open.spotify.com/playlist/pl1"
-        assert result["playlist"]["track_count"] == 2
+            release.set()
 
-        # The result is not consumed: both the job id and the same parameters
-        # keep returning it.
-        again = await client.get(f"/tools/api/playlist?token={token}&job={job_id}")
-        assert again.status == 200
-        assert (await _json(again))["playlist"]["url"] == result["playlist"]["url"]
+            result = None
+            for _ in range(100):
+                polled = await client.get(
+                    f"/tools/api/playlist?token={token}&job={job_id}"
+                )
+                result = polled.json()
+                if result["status"] != "running":
+                    break
+                await asyncio.sleep(0.01)
 
-        same_request = await client.get(f"/tools/api/playlist?{query}")
-        assert same_request.status == 200
-        same_body = await _json(same_request)
-        assert same_body["job_id"] == job_id
-        assert same_body["playlist"]["url"] == result["playlist"]["url"]
+            assert result is not None
+            assert result["status"] == "done"
+            assert result["playlist"]["url"] == "https://open.spotify.com/playlist/pl1"
+            assert result["playlist"]["track_count"] == 2
 
-        # Reordered and duplicate artist names are the same normalized request.
-        reordered = await client.get(
-            f"/tools/api/playlist?token={token}&event_name=Party"
-            "&artists=B&artists=A&artists=A&artists=B"
-        )
-        assert reordered.status == 200
-        reordered_body = await _json(reordered)
-        assert reordered_body["job_id"] == job_id
-        assert reordered_body["playlist"]["url"] == result["playlist"]["url"]
+            # The result is not consumed: both the job id and the same parameters
+            # keep returning it.
+            again = await client.get(f"/tools/api/playlist?token={token}&job={job_id}")
+            assert again.status_code == 200
+            assert again.json()["playlist"]["url"] == result["playlist"]["url"]
 
-        # Only one playlist was ever created.
-        assert created_playlists == ["Party 2026"]
+            same_request = await client.get(f"/tools/api/playlist?{query}")
+            assert same_request.status_code == 200
+            same_body = same_request.json()
+            assert same_body["job_id"] == job_id
+            assert same_body["playlist"]["url"] == result["playlist"]["url"]
+
+            # Reordered and duplicate artist names are the same normalized request.
+            reordered = await client.get(
+                f"/tools/api/playlist?token={token}&event_name=Party"
+                "&artists=B&artists=A&artists=A&artists=B"
+            )
+            assert reordered.status_code == 200
+            reordered_body = reordered.json()
+            assert reordered_body["job_id"] == job_id
+            assert reordered_body["playlist"]["url"] == result["playlist"]["url"]
+
+            # Only one playlist was ever created.
+            assert created_playlists == ["Party 2026"]
 
     asyncio.run(main())
 
@@ -165,28 +162,31 @@ def test_playlist_job_is_only_visible_to_its_owner(tmp_path, monkeypatch):
     _, token = store.create("me@example.com", "sid")
     _, other_token = store.create("other@example.com", "other-sid")
 
-    app = Application(router=Router())
+    app = FastAPI()
     tool.register_routes(app, engine, HeaderProvider(), _FakeSessions())
 
     async def main():
-        await app.start()
-        client = TestClient(app)
+        transport = httpx2.ASGITransport(app=app)
+        async with httpx2.AsyncClient(
+            transport=transport, base_url="http://testserver"
+        ) as client:
+            started = await client.get(
+                f"/tools/api/playlist?token={token}&event_name=Party&artists=A"
+            )
+            job_id = started.json()["job_id"]
 
-        started = await client.get(
-            f"/tools/api/playlist?token={token}&event_name=Party&artists=A"
-        )
-        job_id = (await _json(started))["job_id"]
+            for _ in range(100):
+                done = await client.get(
+                    f"/tools/api/playlist?token={token}&job={job_id}"
+                )
+                if done.json()["status"] == "done":
+                    break
+                await asyncio.sleep(0.01)
 
-        for _ in range(100):
-            done = await client.get(f"/tools/api/playlist?token={token}&job={job_id}")
-            if (await _json(done))["status"] == "done":
-                break
-            await asyncio.sleep(0.01)
-
-        # Another user's token cannot read the job.
-        hidden = await client.get(
-            f"/tools/api/playlist?token={other_token}&job={job_id}"
-        )
-        assert hidden.status == 404
+            # Another user's token cannot read the job.
+            hidden = await client.get(
+                f"/tools/api/playlist?token={other_token}&job={job_id}"
+            )
+            assert hidden.status_code == 404
 
     asyncio.run(main())

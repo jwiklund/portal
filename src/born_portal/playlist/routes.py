@@ -4,9 +4,8 @@ import json
 import secrets
 import time
 
-from blacksheep import Request
-from blacksheep.server.responses import json as json_response
-from blacksheep.server.responses import redirect
+from fastapi import Request
+from fastapi.responses import JSONResponse
 
 from born_portal import playlist
 from born_portal.auth.guard import allow_anonymous, auth
@@ -15,6 +14,7 @@ from born_portal.core import (
     SPOTIFY_REDIRECT_URI,
     current_year,
     form_value,
+    redirect,
     render,
 )
 from born_portal.errors import record_error
@@ -51,7 +51,7 @@ def register_routes(app, header):
         "/playlists", "Playlists", section="menu", admin_only=True, order=40
     )
 
-    @app.router.get("/playlists")
+    @app.get("/playlists")
     @auth(roles=[ADMIN_ROLE])
     async def playlists_page(request: Request):
         flash = _take_flash(request.session)
@@ -61,7 +61,7 @@ def register_routes(app, header):
             error=flash.get("error"),
         )
 
-    @app.router.post("/playlists")
+    @app.post("/playlists")
     @auth(roles=[ADMIN_ROLE])
     async def playlists_parse(request: Request):
         form = await request.form()
@@ -95,7 +95,7 @@ def register_routes(app, header):
             url=url,
         )
 
-    @app.router.post("/playlists/create")
+    @app.post("/playlists/create")
     @auth(roles=[ADMIN_ROLE])
     async def playlists_create(request: Request):
         form = await request.form()
@@ -143,11 +143,10 @@ def register_routes(app, header):
         request.session[_STATE_KEY] = state
         return redirect(spotify.authorize_url(state, SPOTIFY_REDIRECT_URI))
 
-    @app.router.get("/spotify/login")
+    @app.get("/spotify/login")
     @auth(roles=[ADMIN_ROLE])
     async def spotify_login(request: Request):
-        params = dict(request.query)
-        next_path = (params.get("next", ["/playlists"])[0] or "").strip()
+        next_path = (request.query_params.get("next") or "/playlists").strip()
         if not next_path.startswith("/") or next_path.startswith("//"):
             next_path = "/playlists"
 
@@ -156,13 +155,12 @@ def register_routes(app, header):
         request.session[_NEXT_KEY] = next_path
         return redirect(spotify.authorize_url(state, SPOTIFY_REDIRECT_URI))
 
-    @app.router.get("/spotify/callback")
+    @app.get("/spotify/callback")
     @allow_anonymous()
     async def spotify_callback(request: Request):
-        params = dict(request.query)
-        code = params.get("code", [None])[0]
-        state = params.get("state", [None])[0]
-        error = params.get("error", [None])[0]
+        code = request.query_params.get("code")
+        state = request.query_params.get("state")
+        error = request.query_params.get("error")
 
         session_state = request.session.get(_STATE_KEY)
         if error:
@@ -213,14 +211,13 @@ def register_routes(app, header):
             )
         return redirect("/playlists")
 
-    @app.router.get("/playlists/api/spotify/search")
+    @app.get("/playlists/api/spotify/search")
     @auth(roles=[ADMIN_ROLE])
     async def playlist_spotify_search(request: Request):
-        params = dict(request.query)
-        query = (params.get("q", [""])[0] or "").strip()
+        query = (request.query_params.get("q") or "").strip()
 
         if not query:
-            return json_response({"results": []})
+            return JSONResponse({"results": []})
 
         try:
             results = await spotify.search_artists_for_session(request.session, query)
@@ -228,12 +225,12 @@ def register_routes(app, header):
             # A normal JSON body, not a 5xx: reverse proxies (e.g. Cloudflare)
             # replace upstream 5xx responses with their own HTML error page,
             # which the browser then fails to parse as JSON.
-            return json_response({"error": str(e)})
+            return JSONResponse({"error": str(e)})
         except Exception as e:  # noqa: BLE001
             await record_error(request, e, context={"query": query})
-            return json_response({"error": str(e)})
+            return JSONResponse({"error": str(e)})
 
-        return json_response({"results": results})
+        return JSONResponse({"results": results})
 
 
 async def _render_page(
